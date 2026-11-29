@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>Firebase Spark Quota Command Center · physio-clinic-730a1</title>
+  <meta name="theme-color" content="#070b13">
+  <link rel="manifest" href="manifest.json">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="appShell">
+    <!-- ROW 1: COMMAND TOP BAR -->
+    <header class="top-bar">
+      <div class="brand-group">
+        <div class="brand-logo" aria-hidden="true">FB</div>
+        <div>
+          <div class="brand-title">Firebase Spark Command Center</div>
+          <div class="brand-sub">
+            <span id="projectIdBadge" class="tnum">physio-clinic-730a1</span>
+            <span>·</span>
+            <span id="telemetrySourcePill" class="pill pill-audit"><span class="pulse-dot"></span><span>INIT...</span></span>
+            <span id="selfGuardPill" class="pill tnum" title="Total reads, writes, and deletes consumed by THIS dashboard today">Self: 0/150R · 0W · 0D</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="clock-strip" title="24-Hour Quota Window (12:00 AM to 12:00 AM Midnight)">
+        <div class="clock-block">
+          <span class="clock-label" id="windowLabel">24h Cycle (Local)</span>
+          <span class="clock-val tnum" id="liveClockVal">--:--:--</span>
+        </div>
+        <div style="width:1px;height:22px;background:var(--border)"></div>
+        <div class="clock-block">
+          <span class="clock-label">Midnight Reset</span>
+          <span class="clock-val tnum" id="midnightCountdownVal">--h --m --s</span>
+        </div>
+        <div style="width:1px;height:22px;background:var(--border)"></div>
+        <div class="clock-block">
+          <span class="clock-label">PT Billing Reset</span>
+          <span class="clock-val tnum" id="ptCountdownVal">--h --m</span>
+        </div>
+      </div>
+
+      <div class="top-actions">
+        <button class="btn btn-sm" id="btnCycleToggle" title="Toggle between Local 12AM-12AM and Firebase Official 12AM PT billing cycle">Cycle: Local 12AM</button>
+        <select class="select-ctrl" id="simModeSelect" aria-label="Telemetry Simulation Mode">
+          <option value="live">Live Data Mode</option>
+          <option value="sim_normal">Sim: Normal Day (18%)</option>
+          <option value="sim_watch">Sim: Multi-Tab Burst (69%)</option>
+          <option value="sim_critical">Sim: Quota Danger (91%)</option>
+        </select>
+        <button class="btn btn-primary btn-sm" id="btnRefreshNow" title="Run ultra-lean COUNT(*) audit (or GCP Monitoring poll)">↻ Audit Now</button>
+        <button class="btn btn-sm" id="btnOpenDrawer" title="Configure GCP Monitoring (0 Firestore reads) & Bridge SDK">⚙ Auth / Setup</button>
+        <button class="btn btn-sm" id="btnThemeToggle" title="Toggle Dark / Light Theme">☀</button>
+      </div>
+    </header>
+
+    <!-- ROW 2: 5-CARD SPARK FREE-TIER QUOTA STRIP -->
+    <section class="kpi-strip" id="kpiStrip" aria-label="Spark Free Tier Quotas">
+      <!-- Rendered dynamically by app.js -->
+    </section>
+
+    <!-- ROW 3: MAIN ANALYTICAL BENTO GRID -->
+    <main class="bento-main">
+      <!-- LEFT: 24-HOUR TIMELINE & PROJECTED MIDNIGHT BURN -->
+      <section class="panel" aria-label="24-Hour Usage Timeline">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">
+              <span>24-Hour Live Burn Trajectory</span>
+              <span class="pill tnum" id="timelineWindowRange">12:00 AM → 12:00 AM</span>
+            </div>
+            <div class="panel-sub" id="timelineSubtitle">Hourly volume bars + cumulative curve + dashed 12:00 AM EOD projection</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <div class="seg-tabs" id="metricTabs" role="tablist">
+              <button class="seg-btn active" data-metric="all">All</button>
+              <button class="seg-btn" data-metric="reads">Reads</button>
+              <button class="seg-btn" data-metric="writes">Writes</button>
+              <button class="seg-btn" data-metric="deletes">Deletes</button>
+              <button class="seg-btn" data-metric="egress">Egress</button>
+            </div>
+            <button class="btn btn-sm" id="btnScaleToggle" title="Toggle chart Y-axis between auto-zoom and full Spark limit ceiling">Scale: Auto</button>
+          </div>
+        </div>
+
+        <div class="chart-wrap" id="chartContainer">
+          <div class="chart-tooltip" id="chartTooltip"></div>
+        </div>
+
+        <div class="panel-foot tnum" id="timelineFooter">
+          <span>Elapsed: --h</span>
+          <span>Safe Pace: 2,083 R/h · 833 W/h</span>
+          <span>Peak Hour: --</span>
+          <span>Projected 12 AM: --</span>
+        </div>
+      </section>
+
+      <!-- RIGHT: ECOSYSTEM APPS, 14 COLLECTIONS & 7-DAY HISTORY -->
+      <section class="panel" aria-label="Ecosystem Collection Breakdown">
+        <div class="panel-head">
+          <div>
+            <div class="panel-title">Ecosystem Breakdown</div>
+            <div class="panel-sub" id="ecosystemSubtitle">All 4 apps on physio-clinic-730a1</div>
+          </div>
+          <div class="seg-tabs" id="rightTabs" role="tablist">
+            <button class="seg-btn active" data-rtab="apps">Apps (4)</button>
+            <button class="seg-btn" data-rtab="collections">Collections (14)</button>
+            <button class="seg-btn" data-rtab="history">7-Day</button>
+          </div>
+        </div>
+        <div class="panel-body-scroll" id="rightPanelBody">
+          <!-- Rendered dynamically -->
+        </div>
+        <div class="panel-foot tnum" id="rightPanelFoot">
+          <span>Total Docs: --</span>
+          <span>Cold-Open Cost: -- reads</span>
+        </div>
+      </section>
+    </main>
+
+    <!-- ROW 4: BOTTOM QUOTA GUARD & POLL LEDGER STRIP -->
+    <section class="bottom-strip" aria-label="Optimization Diagnostics and Telemetry Ledger">
+      <div class="panel">
+        <div class="diag-grid">
+          <div style="display:flex;flex-direction:column;gap:4px;min-height:0">
+            <div style="font-size:11px;font-weight:700;color:var(--text-secondary)">Quota Guard & Optimization Diagnostics</div>
+            <div class="insight-list" id="insightsList"></div>
+          </div>
+          <div class="self-meter-box" id="selfMeterBox">
+            <!-- Self-consumption gauge -->
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head" style="padding:5px 10px">
+          <span class="panel-title" style="font-size:11px">Telemetry & Poll Ledger</span>
+          <div style="display:flex;align-items:center;gap:5px">
+            <select class="select-ctrl" id="pollIntervalSelect" title="Visibility-aware auto refresh cadence (pauses when tab is hidden)">
+              <option value="0">Auto: Off (0 drain)</option>
+              <option value="300000">Auto: 5m</option>
+              <option value="900000">Auto: 15m</option>
+              <option value="1800000">Auto: 30m</option>
+            </select>
+            <button class="btn btn-sm" id="btnDeepScan" title="Run once-daily 2-doc byte sample per collection">Sample Bytes</button>
+            <button class="btn btn-sm" id="btnExportJson" title="Download 24h diagnostics JSON">Export</button>
+          </div>
+        </div>
+        <div class="ledger-list tnum" id="ledgerList"></div>
+      </div>
+    </section>
+  </div>
+
+  <!-- SLIDE-OVER AUTH & CONFIGURATION DRAWER -->
+  <div class="drawer-backdrop" id="configDrawerBackdrop" aria-hidden="true">
+    <aside class="drawer" role="dialog" aria-label="Telemetry Configuration">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <div>
+          <div style="font-size:14px;font-weight:700">Telemetry & GCP Monitoring Setup</div>
+          <div style="font-size:11px;color:var(--text-muted)">Zero-Firestore-read official metrics + Bridge SDK</div>
+        </div>
+        <button class="btn btn-sm" id="btnCloseDrawer">✕ Close</button>
+      </div>
+
+      <div class="field-group">
+        <label class="field-label">1. Official GCP Cloud Monitoring (0 Firestore Reads/Writes)</label>
+        <p style="font-size:11px;color:var(--text-secondary);line-height:1.4">
+          To stream Google's exact 24h project-wide Reads, Writes, Deletes, and Listener counts directly in your browser (via WebCrypto RS256), paste a read-only <strong>Monitoring Viewer</strong> Service Account JSON key OR an OAuth2 Bearer token from <code>gcloud auth print-access-token</code>.
+        </p>
+        <div class="seg-tabs" id="authModeTabs" style="align-self:flex-start">
+          <button class="seg-btn active" data-amode="service_account">Service Account JSON</button>
+          <button class="seg-btn" data-amode="bearer">Bearer Token</button>
+        </div>
+      </div>
+
+      <div id="authSaPanel" class="field-group">
+        <label class="field-label" for="saJsonInput">Service Account JSON (roles/monitoring.viewer)</label>
+        <textarea id="saJsonInput" class="textarea-ctrl" rows="5" placeholder='{"type":"service_account","project_id":"physio-clinic-730a1","client_email":"...","private_key":"-----BEGIN PRIVATE KEY-----\n..."}'></textarea>
+        <input type="file" id="saFileInput" accept=".json" style="font-size:11px;color:var(--text-muted)">
+      </div>
+
+      <div id="authBearerPanel" class="field-group" style="display:none">
+        <label class="field-label" for="bearerTokenInput">OAuth2 Access Token (1-hour gcloud token)</label>
+        <input id="bearerTokenInput" class="input-ctrl" type="password" placeholder="ya29.a0...">
+        <div class="code-box">gcloud auth print-access-token --scopes=https://www.googleapis.com/auth/monitoring.read</div>
+      </div>
+
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-primary" id="btnSaveGcpAuth">Connect & Fetch GCP Metrics</button>
+        <button class="btn" id="btnClearGcpAuth">Disconnect GCP</button>
+      </div>
+      <div id="gcpAuthStatusMsg" style="font-size:11px;color:var(--text-muted)"></div>
+
+      <hr style="border:none;border-top:1px solid var(--border)">
+
+      <div class="field-group">
+        <label class="field-label">2. Zero-Cost Cross-App Telemetry Bridge (Optional)</label>
+        <p style="font-size:11px;color:var(--text-secondary);line-height:1.4">
+          Include this 3KB drop-in script in your sibling apps (<code>patient-tracker</code>, <code>office-time-tracker</code>, <code>delta-trading-journal-gmp</code>, <code>Finance-Tracker</code>) to broadcast real-time ops via <code>BroadcastChannel</code> with <strong>0 Firestore cost</strong>:
+        </p>
+        <div class="code-box" id="bridgeSnippetBox">&lt;script src="../Firebase_Statistics/sdk/gp-firebase-meter.js"&gt;&lt;/script&gt;
+&lt;script&gt;GPFirebaseMeter.emit('patient-tracker', { reads: 1, writes: 0 });&lt;/script&gt;</div>
+        <button class="btn btn-sm" id="btnCopyBridge" style="align-self:flex-start">Copy Bridge Snippet</button>
+      </div>
+
+      <hr style="border:none;border-top:1px solid var(--border)">
+
+      <div class="field-group">
+        <label class="field-label">3. Maintenance & Self-Budget Controls</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button class="btn btn-sm" id="btnResetSelfMeter">Reset Today's Self-Counter</button>
+          <a class="btn btn-sm" href="tests/test_runner.html" target="_blank" style="text-decoration:none">Open Automated Test Suite ↗</a>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <script src="js/config.js"></script>
+  <script src="js/quota-math.js"></script>
+  <script src="js/telemetry-store.js"></script>
+  <script src="js/gcp-monitoring.js"></script>
+  <script src="js/firestore-audit.js"></script>
+  <script src="js/charts.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

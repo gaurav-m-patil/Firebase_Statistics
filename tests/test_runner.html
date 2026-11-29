@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Firebase Statistics — Automated QA Test Suite</title>
+  <style>
+    body { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #070b13; color: #e2e8f0; padding: 20px; line-height: 1.5; }
+    h1 { font-size: 18px; margin-bottom: 12px; color: #38bdf8; }
+    .summary { padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-weight: 700; }
+    .summary.pass { background: rgba(16,185,129,0.15); border: 1px solid #10b981; color: #34d399; }
+    .summary.fail { background: rgba(244,63,94,0.15); border: 1px solid #f43f5e; color: #fb7185; }
+    .case { padding: 6px 10px; border-bottom: 1px solid rgba(148,163,184,0.14); display: flex; justify-content: space-between; gap: 12px; }
+    .ok { color: #10b981; font-weight: 700; }
+    .err { color: #f43f5e; font-weight: 700; }
+  </style>
+</head>
+<body>
+  <h1>Firebase Statistics Command Center — Automated Test Suite</h1>
+  <div id="testSummary" class="summary">Running assertions...</div>
+  <div id="testResults"></div>
+
+  <script src="../js/config.js"></script>
+  <script src="../js/quota-math.js"></script>
+  <script src="../js/telemetry-store.js"></script>
+  <script src="../js/gcp-monitoring.js"></script>
+  <script src="../js/firestore-audit.js"></script>
+  <script src="../sdk/gp-firebase-meter.js"></script>
+
+  <script>
+    (async function () {
+      const results = [];
+      function assert(cond, msg) {
+        if (!cond) throw new Error(msg || "Assertion failed");
+      }
+      function assertEqual(actual, expected, msg) {
+        if (actual !== expected) {
+          throw new Error(`${msg || "Mismatch"}: expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`);
+        }
+      }
+      async function test(name, fn) {
+        try {
+          await fn();
+          results.push({ name, pass: true });
+        } catch (err) {
+          results.push({ name, pass: false, error: err.message });
+        }
+      }
+
+      // 1. 24-Hour Cycle Window (Local 12AM -> 12AM)
+      await test("getCycleWindow(local) spans exact 24h (00:00 -> 24:00) and 24 hourly slots", () => {
+        const ref = new Date(2026, 10, 29, 14, 30, 0); // 2:30 PM local
+        const w = FBQuotaMath.getCycleWindow("local", ref);
+        assertEqual(w.hours.length, 24, "Should have 24 hourly buckets");
+        assertEqual(w.endMs - w.startMs, 86400000, "Exact 24h duration");
+        assertEqual(w.currentHourIndex, 14, "Hour index matches 14");
+        assert(Math.abs(w.elapsedHours - 14.5) < 0.01, "Elapsed hours ~14.5");
+        assert(Math.abs(w.remainingHours - 9.5) < 0.01, "Remaining hours ~9.5");
+        assertEqual(w.hours[0].shortLabel, "12a", "First slot is 12a");
+        assertEqual(w.hours[12].shortLabel, "12p", "Noon slot is 12p");
+      });
+
+      // 2. Official Firebase PT Cycle Window
+      await test("getCycleWindow(pt) computes exact 24h America/Los_Angeles billing window", () => {
+        const ref = new Date("2026-11-29T17:00:00Z"); // 9:00 AM PST
+        const w = FBQuotaMath.getCycleWindow("pt", ref);
+        assertEqual(w.endMs - w.startMs, 86400000, "Exact 24h duration in PT");
+        assertEqual(w.dateKey, "2026-11-29", "PT date key matches");
+        assertEqual(w.currentHourIndex, 9, "9 AM PST hour index");
+      });
+
+      // 3. Countdown formatting & compact numbers
+      await test("formatCountdown and formatBytes format boundary values accurately", () => {
+        assertEqual(FBQuotaMath.formatCountdown(0), "00h 00m 00s");
+        assertEqual(FBQuotaMath.formatCountdown(3661000), "01h 01m 01s");
+        assertEqual(FBQuotaMath.formatBytes(1024 * 1024 * 1024), "1.00 GiB");
+        assertEqual(FBQuotaMath.formatCompactNumber(50000), "50.0K");
+      });
+
+      // 4. Forecasting & Safe/Watch/Critical thresholds
+      await test("computeMetricForecast classifies Safe, Watch, Critical and exhaustion runway", () => {
+        const w = FBQuotaMath.getCycleWindow("local", new Date(2026, 10, 29, 12, 0, 0));
+        const safeArr = new Array(24).fill(0);
+        for (let i = 0; i <= 12; i++) safeArr[i] = 200;
+        const safeRes = FBQuotaMath.computeMetricForecast(2600, 50000, safeArr, w);
+        assertEqual(safeRes.status, "safe", "Low read count should be safe");
+
+        const watchArr = new Array(24).fill(0);
+        for (let i = 0; i <= 12; i++) watchArr[i] = 2800;
+        const watchRes = FBQuotaMath.computeMetricForecast(36400, 50000, watchArr, w);
+        assert(watchRes.status === "watch" || watchRes.status === "critical", "High burn triggers warning/critical");
+
+        const critArr = new Array(24).fill(0);
+        for (let i = 0; i <= 12; i++) critArr[i] = 3500;
+        const critRes = FBQuotaMath.computeMetricForecast(45500, 50000, critArr, w);
+        assertEqual(critRes.status, "critical", "91% used must be critical");
+      });
+
+      // 5. Trajectory builder
+      await test("build24hTrajectory creates cumulative line + EOD projection to index 24", () => {
+        const w = FBQuotaMath.getCycleWindow("local", new Date(2026, 10, 29, 10, 0, 0));
+        const hourly = new Array(24).fill(0);
+        hourly[0] = 100;
+        hourly[10] = 400;
+        const t = FBQuotaMath.build24hTrajectory(hourly, w, 1200);
+        assertEqual(t.currentTotal, 500);
+        assertEqual(t.cumulative[10], 500);
+        assertEqual(t.cumulative[15], null);
+        assertEqual(t.projection[0].hourIndex, 10);
+        assertEqual(t.projection[t.projection.length - 1].hourIndex, 24);
+        assertEqual(t.projection[t.projection.length - 1].value, 1200);
+      });
+
+      // 6. Firestore storage byte estimation
+      await test("estimateFirestoreDocBytes matches official Firestore sizing math", () => {
+        const doc = {
+          name: "projects/physio-clinic-730a1/databases/(default)/documents/GP_FCC_finance/exp_1",
+          fields: {
+            title: { stringValue: "Rent" }, // key 5+1=6, val 4+1=5 => 11
+            amount: { doubleValue: 15000 },  // key 6+1=7, val 8 => 15
+            paid: { booleanValue: true }     // key 4+1=5, val 1 => 6
+          }
+        };
+        const est = FBQuotaMath.estimateFirestoreDocBytes(doc, 1.0);
+        // docNameBytes = (14 + 1) + (5 + 1) + 16 = 37; raw = 32 + 37 + (11+15+6) = 101
+        assertEqual(est.rawDocBytes, 101, "Raw Firestore doc bytes calculation");
+      });
+
+      // 7. Self-Quota Circuit Breaker & Single-Flight Guard
+      await test("FBStatsTelemetry Circuit Breaker blocks reads past 150/day & coalesces concurrent calls", async () => {
+        const today = FBStatsTelemetry.getTodayLocalKey();
+        FBStatsTelemetry.saveSelfBudget({
+          dateKey: today, readsUsed: 149, writesUsed: 0, deletesUsed: 0,
+          bytesTransferred: 0, cacheHits: 0, networkCalls: 0, gcpCalls: 0,
+          lastAuditAt: 0, lastStorageSampleAt: 0, lastManualRefreshAt: 0
+        });
+        assertEqual(FBStatsTelemetry.canConsumeReads(1).allowed, true, "150th read allowed");
+        assertEqual(FBStatsTelemetry.canConsumeReads(2).allowed, false, "151st read blocked");
+
+        let execCount = 0;
+        const slowFn = () => new Promise((r) => setTimeout(() => { execCount += 1; r("ok"); }, 30));
+        const resAll = await Promise.all([
+          FBStatsTelemetry.withSingleFlight("k1", slowFn),
+          FBStatsTelemetry.withSingleFlight("k1", slowFn),
+          FBStatsTelemetry.withSingleFlight("k1", slowFn)
+        ]);
+        assertEqual(execCount, 1, "Single-flight coalesces concurrent callers to 1 execution");
+        assertEqual(resAll.join(","), "ok,ok,ok");
+
+        // Reset clean
+        FBStatsTelemetry.saveSelfBudget({
+          dateKey: today, readsUsed: 0, writesUsed: 0, deletesUsed: 0,
+          bytesTransferred: 0, cacheHits: 0, networkCalls: 0, gcpCalls: 0,
+          lastAuditAt: 0, lastStorageSampleAt: 0, lastManualRefreshAt: 0
+        });
+      });
+
+      // 8. Cross-App Telemetry Bridge SDK
+      await test("GPFirebaseMeter records events and TelemetryStore buckets them into 24h slots", () => {
+        FBStatsTelemetry.resetDailyBridgeBuffer();
+        GPFirebaseMeter.emit("patient-tracker", { reads: 12, writes: 1, bytes: 4200 });
+        GPFirebaseMeter.emit("finance-tracker", { reads: 8, writes: 0, bytes: 1800 });
+        const w = FBQuotaMath.getCycleWindow("local", new Date());
+        const bridge = FBStatsTelemetry.readCrossAppBridgeBuffer(w);
+        assertEqual(bridge.active, true);
+        assertEqual(bridge.readsHourly[w.currentHourIndex], 20);
+        assertEqual(bridge.writesHourly[w.currentHourIndex], 1);
+        assertEqual(bridge.byApp["patient-tracker"].reads, 12);
+        FBStatsTelemetry.resetDailyBridgeBuffer();
+      });
+
+      // 9. GCP Cloud Monitoring TimeSeries 24h Bucketing (no off-by-one)
+      await test("FBGcpMonitoring.bucketTimeSeriesTo24h maps interval boundaries accurately", () => {
+        const ref = new Date(2026, 10, 29, 12, 0, 0);
+        const w = FBQuotaMath.getCycleWindow("local", ref);
+        const h0Start = new Date(w.hours[0].startMs).toISOString();
+        const h0End = new Date(w.hours[0].endMs).toISOString();
+        const h5Start = new Date(w.hours[5].startMs).toISOString();
+        const h5End = new Date(w.hours[5].endMs).toISOString();
+        const buckets = FBGcpMonitoring.bucketTimeSeriesTo24h([
+          { points: [{ interval: { startTime: h0Start, endTime: h0End }, value: { int64Value: "125" } }] },
+          { points: [{ interval: { endTime: h5End }, value: { int64Value: "300" } }] } // endTime-only check
+        ], w, "sum");
+        assertEqual(buckets[0], 125, "Slot 0 mapped properly");
+        assertEqual(buckets[5], 300, "Slot 5 mapped via endTime-1ms properly");
+      });
+
+      // 10. WebCrypto RS256 Service Account JWT Signer Verification
+      await test("FBGcpMonitoring.createSignedServiceAccountJwt generates verifiable RS256 JWT", async () => {
+        const kp = await crypto.subtle.generateKey(
+          { name: "RSASSA-PKCS1-v1_5", modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]), hash: "SHA-256" },
+          true,
+          ["sign", "verify"]
+        );
+        const pkcs8 = await crypto.subtle.exportKey("pkcs8", kp.privateKey);
+        const b64 = btoa(String.fromCharCode(...new Uint8Array(pkcs8)));
+        const pem = `-----BEGIN PRIVATE KEY-----\n${b64}\n-----END PRIVATE KEY-----`;
+        const signed = await FBGcpMonitoring.createSignedServiceAccountJwt({
+          client_email: "test-sa@physio-clinic-730a1.iam.gserviceaccount.com",
+          private_key: pem
+        }, 1796000000);
+        const parts = signed.jwt.split(".");
+        assertEqual(parts.length, 3, "JWT has 3 segments");
+        const sigBin = atob(parts[2].replace(/-/g, "+").replace(/_/g, "/"));
+        const sigArr = Uint8Array.from(sigBin, (c) => c.charCodeAt(0));
+        const verified = await crypto.subtle.verify(
+          "RSASSA-PKCS1-v1_5",
+          kp.publicKey,
+          sigArr,
+          new TextEncoder().encode(`${parts[0]}.${parts[1]}`)
+        );
+        assertEqual(verified, true, "RS256 signature verified with public key");
+      });
+
+      // 11. Mocked Firestore Audit + TTL Cache + Circuit Breaker Enforcement (completely isolated from live IDB)
+      await test("FBFirestoreAudit runs COUNT(*) once, serves cache on repeat (0 reads), and obeys breaker", async () => {
+        const origFetch = window.fetch;
+        const origLoadAudit = FBStatsTelemetry.loadCachedAudit;
+        const origSaveAudit = FBStatsTelemetry.saveCachedAudit;
+        const origLoadSample = FBStatsTelemetry.loadStorageSampleCache;
+        const origSaveSample = FBStatsTelemetry.saveStorageSampleCache;
+        const origLogLedger = FBStatsTelemetry.logLedgerEvent;
+        const today = FBStatsTelemetry.getTodayLocalKey();
+        const origBudget = FBStatsTelemetry.getSelfBudget(today);
+
+        let memAudit = null;
+        let memSample = { updatedAt: Date.now(), samples: { GP_FCC_finance: { avgTotalBytes: 400 } } };
+        let networkCalls = 0;
+
+        FBStatsTelemetry.loadCachedAudit = async () => memAudit;
+        FBStatsTelemetry.saveCachedAudit = async (p) => { memAudit = p; };
+        FBStatsTelemetry.loadStorageSampleCache = async () => memSample;
+        FBStatsTelemetry.saveStorageSampleCache = async (s) => { memSample = { updatedAt: Date.now(), samples: s }; };
+        FBStatsTelemetry.logLedgerEvent = async () => ({});
+
+        window.fetch = async (url) => {
+          networkCalls += 1;
+          if (String(url).includes(":runAggregationQuery")) {
+            return new Response(JSON.stringify({ result: { aggregateFields: { cnt: { integerValue: "42" } } } }), { status: 200 });
+          }
+          return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+        };
+
+        try {
+          FBStatsTelemetry.saveSelfBudget({
+            dateKey: today, readsUsed: 0, writesUsed: 0, deletesUsed: 0,
+            bytesTransferred: 0, cacheHits: 0, networkCalls: 0, gcpCalls: 0,
+            lastAuditAt: 0, lastStorageSampleAt: 0, lastManualRefreshAt: 0
+          });
+
+          const w = FBQuotaMath.getCycleWindow("local", new Date());
+          const first = await FBFirestoreAudit.runAudit({ projectId: "test-proj", apiKey: "k" }, w, { force: true });
+          assertEqual(first.fromCache, false);
+          assert(networkCalls >= 14 && networkCalls <= 22, `Expected 14-22 agg calls, got ${networkCalls}`);
+          const callsAfterFirst = networkCalls;
+
+          const second = await FBFirestoreAudit.runAudit({ projectId: "test-proj", apiKey: "k" }, w, { force: false });
+          assertEqual(second.fromCache, true, "Second call served from IndexedDB cache");
+          assertEqual(networkCalls, callsAfterFirst, "Zero network calls on cached audit");
+        } finally {
+          window.fetch = origFetch;
+          FBStatsTelemetry.loadCachedAudit = origLoadAudit;
+          FBStatsTelemetry.saveCachedAudit = origSaveAudit;
+          FBStatsTelemetry.loadStorageSampleCache = origLoadSample;
+          FBStatsTelemetry.saveStorageSampleCache = origSaveSample;
+          FBStatsTelemetry.logLedgerEvent = origLogLedger;
+          FBStatsTelemetry.saveSelfBudget(origBudget);
+        }
+      });
+
+      // 12. Audit Pace Model computes exact totalDocs, cold-open cost, and safe opens/day
+      await test("computeAuditPaceModel aggregates live collections and cold-open listener costs accurately", () => {
+        const w = FBQuotaMath.getCycleWindow("local", new Date(2026, 10, 29, 15, 0, 0));
+        const mockCols = {
+          GP_PT_visits: { count: 321, estimatedBytes: 160500, todayCount: 2 },
+          GP_OFC_attendance_v2: { count: 152, estimatedBytes: 60800, todayCount: 1 },
+          GP_DTJ_trades: { count: 252, estimatedBytes: 151200, todayCount: 0 },
+          GP_DTJ_signal_trades: { count: 34, estimatedBytes: 20400, todayCount: 1 },
+          GP_FCC_finance: { count: 109, estimatedBytes: 43600, todayCount: 0 }
+        };
+        const model = FBQuotaMath.computeAuditPaceModel(mockCols, FBStatsConfig.ECOSYSTEM_APPS, FBStatsConfig.COLLECTIONS, w);
+        assertEqual(model.totalDocs, 868, "Sum of live doc counts");
+        assertEqual(model.totalColdOpenReads, 868, "Listener-heavy collections summed");
+        assertEqual(model.maxSafeColdOpensPerDay, Math.floor(50000 / 868));
+      });
+
+      // Render Summary
+      const passed = results.filter((r) => r.pass).length;
+      const failed = results.length - passed;
+      const sumEl = document.getElementById("testSummary");
+      sumEl.className = `summary ${failed === 0 ? "pass" : "fail"}`;
+      sumEl.textContent = `${passed}/${results.length} Tests Passed · ${failed} Failed`;
+      window.__TEST_REPORT__ = { total: results.length, passed, failed, results };
+
+      document.getElementById("testResults").innerHTML = results
+        .map(
+          (r) => `
+          <div class="case">
+            <span>${r.name}${r.error ? ` — <span style="color:#fda4af">${r.error}</span>` : ""}</span>
+            <span class="${r.pass ? "ok" : "err"}">${r.pass ? "PASS" : "FAIL"}</span>
+          </div>`
+        )
+        .join("");
+    })();
+  </script>
+</body>
+</html>
