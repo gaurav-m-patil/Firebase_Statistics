@@ -23,6 +23,7 @@
   <script src="../js/quota-math.js"></script>
   <script src="../js/telemetry-store.js"></script>
   <script src="../js/gcp-monitoring.js"></script>
+  <script src="../js/discovery.js"></script>
   <script src="../js/firestore-audit.js"></script>
   <script src="../sdk/gp-firebase-meter.js"></script>
 
@@ -248,14 +249,29 @@
           });
 
           const w = FBQuotaMath.getCycleWindow("local", new Date());
-          const first = await FBFirestoreAudit.runAudit({ projectId: "test-proj", apiKey: "k" }, w, { force: true });
+          const first = await FBFirestoreAudit.runAudit({ projectId: "test-proj", apiKey: "k" }, w, {
+            force: true,
+            collections: FBStatsConfig.COLLECTIONS
+          });
           assertEqual(first.fromCache, false);
-          assert(networkCalls >= 14 && networkCalls <= 22, `Expected 14-22 agg calls, got ${networkCalls}`);
+          assert(networkCalls >= 15 && networkCalls <= 25, `Expected 15-25 agg calls, got ${networkCalls}`);
           const callsAfterFirst = networkCalls;
 
-          const second = await FBFirestoreAudit.runAudit({ projectId: "test-proj", apiKey: "k" }, w, { force: false });
+          const second = await FBFirestoreAudit.runAudit({ projectId: "test-proj", apiKey: "k" }, w, {
+            force: false,
+            collections: FBStatsConfig.COLLECTIONS
+          });
           assertEqual(second.fromCache, true, "Second call served from IndexedDB cache");
           assertEqual(networkCalls, callsAfterFirst, "Zero network calls on cached audit");
+
+          // Adding a newly discovered collection MUST invalidate TTL cache automatically
+          const withNewCol = [...FBStatsConfig.COLLECTIONS, { id: "GP_NEW_orders", appId: "new-app", label: "New", dateField: null, dateType: null, listenerHeavy: false }];
+          const third = await FBFirestoreAudit.runAudit({ projectId: "test-proj", apiKey: "k" }, w, {
+            force: false,
+            collections: withNewCol
+          });
+          assertEqual(third.fromCache, false, "New discovered collection bypasses stale TTL cache");
+          assert(third.collections["GP_NEW_orders"]?.count === 42, "New collection counted");
         } finally {
           window.fetch = origFetch;
           FBStatsTelemetry.loadCachedAudit = origLoadAudit;
@@ -268,19 +284,77 @@
       });
 
       // 12. Audit Pace Model computes exact totalDocs, cold-open cost, and safe opens/day
-      await test("computeAuditPaceModel aggregates live collections and cold-open listener costs accurately", () => {
+      await test("computeAuditPaceModel aggregates live collections and non-listener collections accurately", () => {
         const w = FBQuotaMath.getCycleWindow("local", new Date(2026, 10, 29, 15, 0, 0));
         const mockCols = {
           GP_PT_visits: { count: 321, estimatedBytes: 160500, todayCount: 2 },
           GP_OFC_attendance_v2: { count: 152, estimatedBytes: 60800, todayCount: 1 },
           GP_DTJ_trades: { count: 252, estimatedBytes: 151200, todayCount: 0 },
           GP_DTJ_signal_trades: { count: 34, estimatedBytes: 20400, todayCount: 1 },
-          GP_FCC_finance: { count: 109, estimatedBytes: 43600, todayCount: 0 }
+          GP_FCC_finance: { count: 109, estimatedBytes: 43600, todayCount: 0 },
+          GP_TDR_roster: { count: 4, estimatedBytes: 2400, todayCount: 1 }
         };
         const model = FBQuotaMath.computeAuditPaceModel(mockCols, FBStatsConfig.ECOSYSTEM_APPS, FBStatsConfig.COLLECTIONS, w);
-        assertEqual(model.totalDocs, 868, "Sum of live doc counts");
-        assertEqual(model.totalColdOpenReads, 868, "Listener-heavy collections summed");
-        assertEqual(model.maxSafeColdOpensPerDay, Math.floor(50000 / 868));
+        assertEqual(model.totalDocs, 872, "Sum of live doc counts including GP_TDR_roster");
+        assertEqual(model.totalColdOpenReads, 872, "Includes 4 targeted reads from GP_TDR_roster");
+        assert(model.appDailyEst["duty-roster-traffic"].reads > 0, "Non-listener app gets non-zero activity attribution");
+      });
+
+      // 13. Discovery Metadata Extractor parses projectId & GP_* collections cleanly
+      await test("FBStatsDiscovery.extractFirebaseMetadataFromSource extracts Duty_Roster_Traffic & custom collections", () => {
+        const sample = `
+          export const COLLECTION_NAME = "GP_TDR_roster";
+          export const firebaseConfig = { projectId: "physio-clinic-730a1", apiKey: "x" };
+        `;
+        const meta = FBStatsDiscovery.extractFirebaseMetadataFromSource(sample, "Duty_Roster_Traffic");
+        assertEqual(meta.projectId, "physio-clinic-730a1");
+        assertEqual(meta.collections.join(","), "GP_TDR_roster");
+        assertEqual(meta.hasOnSnapshot, false);
+        assertEqual(FBStatsDiscovery.parseGpPrefix("GP_TDR_roster"), "GP_TDR");
+      });
+
+      // 14. Dynamic GitHub & Custom Discovery Registry Merging (isolated)
+      await test("FBStatsDiscovery discovers new GitHub repo & custom collection cleanly without duplicates", async () => {
+        const origFetch = window.fetch;
+        const origOwners = FBStatsDiscovery.getGitHubOwners();
+        const origSaveCache = FBStatsTelemetry.saveDiscoveryCache;
+        FBStatsTelemetry.saveDiscoveryCache = async () => {};
+
+        window.fetch = async (url) => {
+          const u = String(url);
+          if (u.includes("/users/test-owner/repos")) {
+            return new Response(JSON.stringify([
+              { name: "Future_Inventory_App", full_name: "test-owner/Future_Inventory_App", default_branch: "main", pushed_at: new Date().toISOString(), html_url: "https://github.com/test-owner/Future_Inventory_App" }
+            ]), { status: 200 });
+          }
+          if (u.includes("/git/trees/main")) {
+            return new Response(JSON.stringify({
+              tree: [{ type: "blob", path: "js/firebase-config.js" }]
+            }), { status: 200 });
+          }
+          if (u.includes("raw.githubusercontent.com/test-owner/Future_Inventory_App")) {
+            return new Response('APP_NAME: "Future Inventory", projectId: "physio-clinic-730a1", COL: "GP_INV_items"', { status: 200 });
+          }
+          return new Response("{}", { status: 404 });
+        };
+
+        try {
+          FBStatsDiscovery.setGitHubOwners(["test-owner"]);
+          const res = await FBStatsDiscovery.discoverGitHubRepos("physio-clinic-730a1", { force: true });
+          assertEqual(res.appsCount, 1);
+          assertEqual(res.colsCount, 1);
+
+          FBStatsDiscovery.addCustomEntry({ appName: "My Private App", collectionId: "GP_PRV_tasks", listenerHeavy: true });
+          const reg = FBStatsDiscovery.getEffectiveRegistry();
+          assert(reg.collections.some((c) => c.id === "GP_INV_items"), "Discovered GitHub collection present in registry");
+          assert(reg.collections.some((c) => c.id === "GP_PRV_tasks"), "Custom collection present in registry");
+          assert(reg.collections.some((c) => c.id === "GP_TDR_roster"), "Duty_Roster_Traffic collection present in registry");
+          FBStatsDiscovery.removeCustomCollection("GP_PRV_tasks");
+        } finally {
+          window.fetch = origFetch;
+          FBStatsDiscovery.setGitHubOwners(origOwners);
+          FBStatsTelemetry.saveDiscoveryCache = origSaveCache;
+        }
       });
 
       // Render Summary

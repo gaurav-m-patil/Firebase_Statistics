@@ -380,10 +380,9 @@
       if (appDailyEst[col.appId]) {
         appDailyEst[col.appId].docs += cnt;
         appDailyEst[col.appId].bytes += bytes;
-        if (col.listenerHeavy) {
-          appColdOpenCost[col.appId] += cnt;
-          totalColdOpenReads += cnt;
-        }
+        const openReadCost = col.listenerHeavy ? cnt : Math.min(4, cnt);
+        appColdOpenCost[col.appId] += openReadCost;
+        totalColdOpenReads += openReadCost;
       }
     });
 
@@ -420,11 +419,12 @@
     const totalEstWrites = writesHourly.reduce((a, b) => a + b, 0);
     const totalEstDeletes = deletesHourly.reduce((a, b) => a + b, 0);
 
+    const appCount = Math.max(1, appsConfig.length);
     appsConfig.forEach((app) => {
-      const share = totalColdOpenReads > 0 ? appColdOpenCost[app.id] / totalColdOpenReads : 0.25;
+      const share = totalColdOpenReads > 0 ? appColdOpenCost[app.id] / totalColdOpenReads : 1 / appCount;
       appDailyEst[app.id].coldOpenReads = appColdOpenCost[app.id];
       appDailyEst[app.id].reads = Math.round(totalEstReads * share);
-      appDailyEst[app.id].writes = Math.round(totalEstWrites * (app.id === "delta-trading-journal" ? 0.42 : 0.19));
+      appDailyEst[app.id].writes = Math.round(totalEstWrites * (app.id === "delta-trading-journal" ? 0.36 : 0.64 / Math.max(1, appCount - 1)));
       appDailyEst[app.id].deletes = app.id === "office-time-tracker" ? totalEstDeletes : 0;
     });
 

@@ -85,8 +85,20 @@ window.FBStatsConfig = {
       syncPattern: "Unified onSnapshot (includeMetadataChanges)",
       estimatedColdOpensPerDay: 5,
       notes: "Single unified collection GP_FCC_finance with multi-tab persistence"
+    },
+    {
+      id: "duty-roster-traffic",
+      name: "Traffic Duty Roster",
+      shortName: "Duty Roster",
+      color: "#ec4899",
+      syncPattern: "Single-Collection Targeted Docs (<= 4 reads/open)",
+      estimatedColdOpensPerDay: 8,
+      notes: "GP_TDR_roster single-collection architecture with in-memory & LS cache"
     }
   ],
+
+  // GitHub Owners for zero-cost dynamic ecosystem discovery
+  DISCOVERY_GITHUB_OWNERS: ["gaurav-m-patil", "gauravpatil1506"],
 
   // Complete Collection Registry across all sibling apps
   COLLECTIONS: [
@@ -201,6 +213,14 @@ window.FBStatsConfig = {
       dateField: "updatedAt",
       dateType: "iso",
       listenerHeavy: true
+    },
+    {
+      id: "GP_TDR_roster",
+      appId: "duty-roster-traffic",
+      label: "Traffic Duty Roster",
+      dateField: "updatedAt",
+      dateType: "iso",
+      listenerHeavy: false
     }
   ],
 
@@ -210,6 +230,8 @@ window.FBStatsConfig = {
     POLL_INTERVAL: "fbstats_poll_interval_ms",
     FIREBASE_OVERRIDE: "fbstats_firebase_override",
     GCP_AUTH: "fbstats_gcp_auth_cfg",
+    CUSTOM_REGISTRY: "fbstats_custom_registry_v1",
+    GITHUB_OWNERS: "fbstats_github_owners_v1",
     BRIDGE_BUFFER: "gp_firebase_meter_24h_v1",
     SELF_BUDGET_PREFIX: "fbstats_self_budget_"
   },

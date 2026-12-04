@@ -229,6 +229,17 @@ window.FBStatsTelemetry = (function () {
     return await idbGet(STORE_CACHE, "storage_samples");
   }
 
+  async function saveDiscoveryCache(discoveryObj) {
+    await idbPut(STORE_CACHE, {
+      key: "discovery_cache",
+      ...discoveryObj
+    });
+  }
+
+  async function loadDiscoveryCache() {
+    return await idbGet(STORE_CACHE, "discovery_cache");
+  }
+
   /**
    * Archive a daily 24h summary snapshot for 7-day trend visualization.
    */
@@ -346,6 +357,8 @@ window.FBStatsTelemetry = (function () {
     loadCachedAudit,
     saveStorageSampleCache,
     loadStorageSampleCache,
+    saveDiscoveryCache,
+    loadDiscoveryCache,
     saveDailySummary,
     loadDailyHistory,
     logLedgerEvent,

@@ -1,4 +1,4 @@
-const CACHE_NAME = "fb-stats-shell-v2";
+const CACHE_NAME = "fb-stats-shell-v4";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
@@ -7,6 +7,7 @@ const SHELL_ASSETS = [
   "./js/quota-math.js",
   "./js/telemetry-store.js",
   "./js/gcp-monitoring.js",
+  "./js/discovery.js",
   "./js/firestore-audit.js",
   "./js/charts.js",
   "./js/app.js",
@@ -29,16 +30,28 @@ self.addEventListener("activate", (event) => {
   self.clients.claim();
 });
 
+// Network-First for static shell assets so updates deploy immediately, with offline cache fallback
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (
     event.request.method !== "GET" ||
+    url.pathname.includes("/api/") ||
     url.hostname.includes("googleapis.com") ||
+    url.hostname.includes("github") ||
     url.hostname.includes("firebase")
   ) {
     return;
   }
+
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request))
+    fetch(event.request)
+      .then((netResp) => {
+        if (netResp && netResp.ok && url.origin === self.location.origin) {
+          const clone = netResp.clone();
+          caches.open(CACHE_NAME).then((cache) => cache.put(event.request, clone)).catch(() => {});
+        }
+        return netResp;
+      })
+      .catch(() => caches.match(event.request))
   );
 });

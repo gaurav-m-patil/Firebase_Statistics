@@ -378,6 +378,40 @@ window.FBGcpMonitoring = (function () {
     };
   }
 
+  /**
+   * Discover all root Firestore collection IDs using OAuth2 (0 document reads).
+   */
+  async function listRootCollections(projectId, authCfg) {
+    const accessToken = await resolveAccessToken(authCfg);
+    if (!accessToken) return [];
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(projectId)}/databases/(default)/documents:listCollectionIds`;
+    const allIds = [];
+    let pageToken = "";
+    let pages = 0;
+
+    do {
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify(pageToken ? { pageSize: 100, pageToken } : { pageSize: 100 })
+      });
+      if (!resp.ok) {
+        throw new Error(`listCollectionIds HTTP ${resp.status}`);
+      }
+      const data = await resp.json();
+      if (Array.isArray(data.collectionIds)) {
+        allIds.push(...data.collectionIds);
+      }
+      pageToken = data.nextPageToken || "";
+      pages += 1;
+    } while (pageToken && pages < 5);
+
+    return allIds;
+  }
+
   return {
     createSignedServiceAccountJwt,
     getAccessTokenFromServiceAccount,
@@ -385,6 +419,7 @@ window.FBGcpMonitoring = (function () {
     loadAuthConfig,
     saveAuthConfig,
     clearAuthConfig,
-    fetch24hUsage
+    fetch24hUsage,
+    listRootCollections
   };
 })();

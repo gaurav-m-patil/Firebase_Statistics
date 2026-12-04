@@ -142,7 +142,17 @@ window.FBFirestoreAudit = (function () {
       const now = Date.now();
       const ttl = FBStatsConfig.SELF_GUARD.AUDIT_CACHE_TTL_MS;
 
-      if (!force && !deepStorageScan && cached && cached.projectId === config.projectId && now - cached.auditedAt < ttl) {
+      const collections =
+        Array.isArray(options.collections) && options.collections.length > 0
+          ? options.collections
+          : typeof FBStatsDiscovery !== "undefined"
+          ? FBStatsDiscovery.getEffectiveRegistry().collections
+          : FBStatsConfig.COLLECTIONS;
+      const cacheFresh =
+        !force && !deepStorageScan && cached && cached.projectId === config.projectId && now - cached.auditedAt < ttl;
+      const missingCols = cacheFresh ? collections.filter((c) => !cached.collections?.[c.id]) : collections;
+
+      if (cacheFresh && missingCols.length === 0) {
         FBStatsTelemetry.recordSelfUsage({ reads: 0, cacheHit: true });
         await FBStatsTelemetry.logLedgerEvent({
           source: "IDB_CACHE",
@@ -156,8 +166,8 @@ window.FBFirestoreAudit = (function () {
         return { ...cached, fromCache: true };
       }
 
-      const collections = FBStatsConfig.COLLECTIONS;
-      const estimatedReads = collections.length + collections.filter((c) => c.dateField).length;
+      const targetCollections = cacheFresh ? missingCols : collections;
+      const estimatedReads = targetCollections.length + targetCollections.filter((c) => c.dateField).length;
       const guard = FBStatsTelemetry.canConsumeReads(estimatedReads);
 
       if (!guard.allowed) {
@@ -183,13 +193,13 @@ window.FBFirestoreAudit = (function () {
         !sampleCache ||
         now - (sampleCache.updatedAt || 0) > FBStatsConfig.SELF_GUARD.STORAGE_SAMPLE_TTL_MS;
 
-      const results = {};
+      const results = cacheFresh && cached?.collections ? { ...cached.collections } : {};
       let readsConsumedThisRun = 0;
       let bytesThisRun = 0;
 
       // Polite 4-wide concurrency chunks to prevent bursty spikes
-      for (let i = 0; i < collections.length; i += 4) {
-        const chunk = collections.slice(i, i + 4);
+      for (let i = 0; i < targetCollections.length; i += 4) {
+        const chunk = targetCollections.slice(i, i + 4);
         await Promise.all(
           chunk.map(async (col) => {
             try {
@@ -271,12 +281,12 @@ window.FBFirestoreAudit = (function () {
       await FBStatsTelemetry.saveCachedAudit(payload);
       await FBStatsTelemetry.logLedgerEvent({
         source: "FIRESTORE_AGG",
-        endpoint: `:runAggregationQuery (${collections.length} cols)`,
+        endpoint: `:runAggregationQuery (${targetCollections.length} cols)`,
         reads: readsConsumedThisRun,
         bytes: bytesThisRun,
         cached: false,
         status: "200 OK",
-        note: needSample ? "Count + 24h storage sample" : "Count + today delta"
+        note: cacheFresh ? "Incremental new collection audit" : needSample ? "Count + 24h storage sample" : "Count + today delta"
       });
 
       return payload;

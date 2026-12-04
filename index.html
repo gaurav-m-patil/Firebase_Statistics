@@ -97,16 +97,16 @@
         </div>
       </section>
 
-      <!-- RIGHT: ECOSYSTEM APPS, 14 COLLECTIONS & 7-DAY HISTORY -->
+      <!-- RIGHT: DYNAMIC ECOSYSTEM APPS, COLLECTIONS & 7-DAY HISTORY -->
       <section class="panel" aria-label="Ecosystem Collection Breakdown">
         <div class="panel-head">
           <div>
             <div class="panel-title">Ecosystem Breakdown</div>
-            <div class="panel-sub" id="ecosystemSubtitle">All 4 apps on physio-clinic-730a1</div>
+            <div class="panel-sub" id="ecosystemSubtitle">All apps on physio-clinic-730a1</div>
           </div>
           <div class="seg-tabs" id="rightTabs" role="tablist">
-            <button class="seg-btn active" data-rtab="apps">Apps (4)</button>
-            <button class="seg-btn" data-rtab="collections">Collections (14)</button>
+            <button class="seg-btn active" id="tabAppsBtn" data-rtab="apps">Apps</button>
+            <button class="seg-btn" id="tabColsBtn" data-rtab="collections">Collections</button>
             <button class="seg-btn" data-rtab="history">7-Day</button>
           </div>
         </div>
@@ -196,9 +196,37 @@
       <hr style="border:none;border-top:1px solid var(--border)">
 
       <div class="field-group">
-        <label class="field-label">2. Zero-Cost Cross-App Telemetry Bridge (Optional)</label>
+        <label class="field-label">2. Dynamic Project &amp; Collection Discovery (0 Firestore Reads)</label>
         <p style="font-size:11px;color:var(--text-secondary);line-height:1.4">
-          Include this 3KB drop-in script in your sibling apps (<code>patient-tracker</code>, <code>office-time-tracker</code>, <code>delta-trading-journal-gmp</code>, <code>Finance-Tracker</code>) to broadcast real-time ops via <code>BroadcastChannel</code> with <strong>0 Firestore cost</strong>:
+          Automatically scans your local workspace (when served via <code>serve.ps1</code>), GitHub public repos (6h cache), and Firestore <code>:listCollectionIds</code> (when GCP Auth is active) to pick up new apps &amp; <code>GP_*</code> collections automatically.
+        </p>
+        <label class="field-label" for="githubOwnersInput" style="font-size:10px;color:var(--text-muted)">GitHub Usernames (comma-separated)</label>
+        <div style="display:flex;gap:6px">
+          <input id="githubOwnersInput" class="input-ctrl" type="text" value="gaurav-m-patil, gauravpatil1506">
+          <button class="btn btn-primary btn-sm" id="btnScanRepos">Scan Now</button>
+        </div>
+        <div id="discoveryStatusMsg" style="font-size:10.5px;color:var(--text-muted)"></div>
+
+        <label class="field-label" style="font-size:10px;color:var(--text-muted);margin-top:4px">Add Private / Custom Collection Manually</label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:6px">
+          <input id="customColInput" class="input-ctrl" type="text" placeholder="e.g. GP_NEW_items">
+          <input id="customAppInput" class="input-ctrl" type="text" placeholder="App Name (optional)">
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <label style="font-size:11px;color:var(--text-secondary);display:flex;align-items:center;gap:5px;cursor:pointer">
+            <input type="checkbox" id="customListenerCheck"> Uses full-collection onSnapshot
+          </label>
+          <button class="btn btn-sm" id="btnAddCustomCol">+ Add Collection</button>
+        </div>
+        <div id="customColsList" style="display:flex;flex-wrap:wrap;gap:5px"></div>
+      </div>
+
+      <hr style="border:none;border-top:1px solid var(--border)">
+
+      <div class="field-group">
+        <label class="field-label">3. Zero-Cost Cross-App Telemetry Bridge (Optional)</label>
+        <p style="font-size:11px;color:var(--text-secondary);line-height:1.4">
+          Include this 3KB drop-in script in your sibling apps to broadcast real-time ops via <code>BroadcastChannel</code> with <strong>0 Firestore cost</strong>:
         </p>
         <div class="code-box" id="bridgeSnippetBox">&lt;script src="../Firebase_Statistics/sdk/gp-firebase-meter.js"&gt;&lt;/script&gt;
 &lt;script&gt;GPFirebaseMeter.emit('patient-tracker', { reads: 1, writes: 0 });&lt;/script&gt;</div>
@@ -208,7 +236,7 @@
       <hr style="border:none;border-top:1px solid var(--border)">
 
       <div class="field-group">
-        <label class="field-label">3. Maintenance & Self-Budget Controls</label>
+        <label class="field-label">4. Maintenance &amp; Self-Budget Controls</label>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-sm" id="btnResetSelfMeter">Reset Today's Self-Counter</button>
           <a class="btn btn-sm" href="tests/test_runner.html" target="_blank" style="text-decoration:none">Open Automated Test Suite ↗</a>
@@ -221,6 +249,7 @@
   <script src="js/quota-math.js"></script>
   <script src="js/telemetry-store.js"></script>
   <script src="js/gcp-monitoring.js"></script>
+  <script src="js/discovery.js"></script>
   <script src="js/firestore-audit.js"></script>
   <script src="js/charts.js"></script>
   <script src="js/app.js"></script>

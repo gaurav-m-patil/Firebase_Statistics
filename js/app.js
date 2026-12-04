@@ -80,19 +80,22 @@ window.FBStatsApp = (function () {
     const totalDocs = simKey === "sim_critical" ? 18420 : simKey === "sim_watch" ? 4950 : 1084;
     const storageBytes = simKey === "sim_critical" ? 892 * 1024 * 1024 : simKey === "sim_watch" ? 210 * 1024 * 1024 : 742 * 1024;
 
+    const reg = FBStatsDiscovery.getEffectiveRegistry();
     const appDailyEst = {};
     const shares = {
-      "patient-tracker": 0.36,
-      "delta-trading-journal": 0.34,
-      "office-time-tracker": 0.18,
-      "finance-tracker": 0.12
+      "patient-tracker": 0.34,
+      "delta-trading-journal": 0.32,
+      "office-time-tracker": 0.16,
+      "finance-tracker": 0.11,
+      "duty-roster-traffic": 0.07
     };
     const rTot = readsHourly.reduce((a, b) => a + b, 0);
     const wTot = writesHourly.reduce((a, b) => a + b, 0);
     const dTot = deletesHourly.reduce((a, b) => a + b, 0);
+    const fallbackShare = 1 / Math.max(1, reg.apps.length);
 
-    FBStatsConfig.ECOSYSTEM_APPS.forEach((app) => {
-      const s = shares[app.id] || 0.25;
+    reg.apps.forEach((app) => {
+      const s = shares[app.id] || fallbackShare;
       appDailyEst[app.id] = {
         docs: Math.round(totalDocs * s),
         bytes: Math.round(storageBytes * s),
@@ -114,9 +117,10 @@ window.FBStatsApp = (function () {
       totalDocs,
       totalColdOpenReads: Math.round(totalDocs * 0.78),
       maxSafeColdOpensPerDay: Math.max(1, Math.floor(50000 / Math.max(1, Math.round(totalDocs * 0.78)))),
-      activeListeners: simKey === "sim_critical" ? 42 : simKey === "sim_watch" ? 19 : 5,
+      activeListeners: simKey === "sim_critical" ? 42 : simKey === "sim_watch" ? 19 : reg.apps.length,
       appDailyEst,
-      collections: state.auditData?.collections || {}
+      collections: state.auditData?.collections || {},
+      registry: reg
     };
   }
 
@@ -132,11 +136,12 @@ window.FBStatsApp = (function () {
       return buildForecastBundle(sim, windowInfo);
     }
 
+    const reg = FBStatsDiscovery.getEffectiveRegistry();
     const colMap = state.auditData?.collections || {};
     const pace = FBQuotaMath.computeAuditPaceModel(
       colMap,
-      FBStatsConfig.ECOSYSTEM_APPS,
-      FBStatsConfig.COLLECTIONS,
+      reg.apps,
+      reg.collections,
       windowInfo
     );
 
@@ -150,7 +155,7 @@ window.FBStatsApp = (function () {
     let deletesHourly = pace.deletesHourly;
     let egressHourly = pace.egressHourly;
     let storageBytes = pace.totalBytes;
-    let activeListeners = 4; // 4 sibling apps
+    let activeListeners = reg.apps.length;
 
     if (gcp && gcp.source === "GCP_MONITORING") {
       modeTag = "GCP_LIVE";
@@ -168,7 +173,7 @@ window.FBStatsApp = (function () {
       writesHourly = bridge.writesHourly;
       deletesHourly = bridge.deletesHourly;
       egressHourly = bridge.egressHourly;
-      FBStatsConfig.ECOSYSTEM_APPS.forEach((app) => {
+      reg.apps.forEach((app) => {
         if (bridge.byApp[app.id]) {
           pace.appDailyEst[app.id].reads = bridge.byApp[app.id].reads;
           pace.appDailyEst[app.id].writes = bridge.byApp[app.id].writes;
@@ -191,7 +196,8 @@ window.FBStatsApp = (function () {
         maxSafeColdOpensPerDay: pace.maxSafeColdOpensPerDay,
         activeListeners,
         appDailyEst: pace.appDailyEst,
-        collections: colMap
+        collections: colMap,
+        registry: reg
       },
       windowInfo
     );
@@ -308,7 +314,7 @@ window.FBStatsApp = (function () {
         title: "Stored Footprint",
         limitText: "1.0 GiB",
         valueText: FBQuotaMath.formatBytes(f.storage.used),
-        subText: `${c.totalDocs.toLocaleString("en-US")} live docs across 14 cols`,
+        subText: `${c.totalDocs.toLocaleString("en-US")} live docs across ${c.registry.collections.length} cols`,
         footLeft: `${FBQuotaMath.formatBytes(f.storage.remaining)} free`,
         footRight: c.storageBytes > 0 ? "Includes ~25% idx" : "Sampling...",
         forecast: f.storage,
@@ -461,39 +467,55 @@ window.FBStatsApp = (function () {
 
   function renderEcosystemPanel() {
     const c = state.computed;
+    const reg = c.registry || FBStatsDiscovery.getEffectiveRegistry();
     const body = document.getElementById("rightPanelBody");
     const foot = document.getElementById("rightPanelFoot");
+    const sub = document.getElementById("ecosystemSubtitle");
+    const tabApps = document.getElementById("tabAppsBtn");
+    const tabCols = document.getElementById("tabColsBtn");
+
+    if (tabApps) tabApps.textContent = `Apps (${reg.apps.length})`;
+    if (tabCols) tabCols.textContent = `Collections (${reg.collections.length})`;
+    if (sub) sub.textContent = `All ${reg.apps.length} apps on ${FBStatsConfig.FIREBASE_CONFIG.projectId}`;
     if (!body) return;
 
     if (state.rightTab === "apps") {
-      const maxAppReads = Math.max(1, ...FBStatsConfig.ECOSYSTEM_APPS.map((a) => c.appDailyEst[a.id]?.reads || 0));
+      const maxAppReads = Math.max(1, ...reg.apps.map((a) => c.appDailyEst[a.id]?.reads || 0));
       body.innerHTML = `
         <div class="app-list">
-          ${FBStatsConfig.ECOSYSTEM_APPS.map((app) => {
-            const m = c.appDailyEst[app.id] || { docs: 0, bytes: 0, coldOpenReads: 0, reads: 0, writes: 0 };
-            const barPct = Math.max(6, Math.round((m.reads / maxAppReads) * 100));
-            return `
-              <div class="app-card">
-                <div class="app-card-top">
-                  <span class="app-name"><span class="app-dot" style="background:${app.color}"></span>${escapeHtml(app.name)}</span>
-                  <span class="pill tnum">${m.docs.toLocaleString("en-US")} docs · ${FBQuotaMath.formatBytes(m.bytes)}</span>
+          ${reg.apps
+            .map((app) => {
+              const m = c.appDailyEst[app.id] || { docs: 0, bytes: 0, coldOpenReads: 0, reads: 0, writes: 0 };
+              const barPct = Math.max(6, Math.round((m.reads / maxAppReads) * 100));
+              const srcBadge =
+                app.source && app.source !== "Built-in"
+                  ? `<span class="pill pill-audit" style="padding:1px 5px;font-size:9px">${escapeHtml(app.source)}</span>`
+                  : "";
+              return `
+                <div class="app-card">
+                  <div class="app-card-top">
+                    <span class="app-name"><span class="app-dot" style="background:${app.color}"></span>${escapeHtml(app.name)} ${srcBadge}</span>
+                    <span class="pill tnum">${m.docs.toLocaleString("en-US")} docs · ${FBQuotaMath.formatBytes(m.bytes)}</span>
+                  </div>
+                  <div class="app-metrics tnum">
+                    <span>Cold open: <strong>${m.coldOpenReads.toLocaleString("en-US")} R</strong></span>
+                    <span>24h: <strong>${FBQuotaMath.formatCompactNumber(m.reads)} R</strong> / <strong>${FBQuotaMath.formatCompactNumber(m.writes)} W</strong></span>
+                  </div>
+                  <div class="app-bar-track"><div class="app-bar-fill" style="width:${barPct}%;background:${app.color}"></div></div>
+                  <div style="font-size:10px;color:var(--text-muted)">${escapeHtml(app.syncPattern)}</div>
                 </div>
-                <div class="app-metrics tnum">
-                  <span>Cold open: <strong>${m.coldOpenReads.toLocaleString("en-US")} R</strong></span>
-                  <span>24h: <strong>${FBQuotaMath.formatCompactNumber(m.reads)} R</strong> / <strong>${FBQuotaMath.formatCompactNumber(m.writes)} W</strong></span>
-                </div>
-                <div class="app-bar-track"><div class="app-bar-fill" style="width:${barPct}%;background:${app.color}"></div></div>
-                <div style="font-size:10px;color:var(--text-muted)">${escapeHtml(app.syncPattern)}</div>
-              </div>
-            `;
-          }).join("")}
+              `;
+            })
+            .join("")}
         </div>
       `;
     } else if (state.rightTab === "collections") {
-      const rows = FBStatsConfig.COLLECTIONS.map((col) => {
-        const live = c.collections[col.id] || { count: 0, todayCount: 0, estimatedBytes: 0 };
-        return { ...col, ...live };
-      }).sort((a, b) => (b.count || 0) - (a.count || 0));
+      const rows = reg.collections
+        .map((col) => {
+          const live = c.collections[col.id] || { count: 0, todayCount: 0, estimatedBytes: 0 };
+          return { ...col, ...live };
+        })
+        .sort((a, b) => (b.count || 0) - (a.count || 0));
 
       body.innerHTML = `
         <table class="dense-table">
@@ -509,11 +531,13 @@ window.FBStatsApp = (function () {
           <tbody class="tnum">
             ${rows
               .map((r) => {
-                const risk = r.listenerHeavy && r.count > 100 ? "pill-warn" : "";
-                const riskLbl = r.listenerHeavy ? "onSnapshot" : "Query";
+                const isLocked = r.error && String(r.error).includes("403");
+                const risk = isLocked ? "pill-crit" : r.listenerHeavy && r.count > 100 ? "pill-warn" : "";
+                const riskLbl = isLocked ? "Auth 403" : r.listenerHeavy ? "onSnapshot" : "Query";
+                const srcTag = r.source && r.source !== "Built-in" ? ` · ${r.source}` : "";
                 return `
                   <tr>
-                    <td><div style="font-weight:600;color:var(--text-primary)">${escapeHtml(r.id)}</div><div style="font-size:9.5px;color:var(--text-muted)">${escapeHtml(r.label)}</div></td>
+                    <td><div style="font-weight:600;color:var(--text-primary)">${escapeHtml(r.id)}</div><div style="font-size:9.5px;color:var(--text-muted)">${escapeHtml(r.label + srcTag)}</div></td>
                     <td class="num"><strong>${(r.count || 0).toLocaleString("en-US")}</strong></td>
                     <td class="num">${r.todayCount > 0 ? `+${r.todayCount}` : "0"}</td>
                     <td class="num">${FBQuotaMath.formatBytes(r.estimatedBytes || 0)}</td>
@@ -574,7 +598,7 @@ window.FBStatsApp = (function () {
     const insights = [];
     if (c.totalColdOpenReads > 0) {
       insights.push(
-        `Cold-opening all 4 apps loads ~${c.totalColdOpenReads.toLocaleString("en-US")} docs via onSnapshot/REST — safe for ${c.maxSafeColdOpensPerDay} full opens/day under 50K limit.`
+        `Cold-opening all ${c.registry.apps.length} apps loads ~${c.totalColdOpenReads.toLocaleString("en-US")} docs via onSnapshot/REST — safe for ${c.maxSafeColdOpensPerDay} full opens/day under 50K limit.`
       );
     }
     const visitsCol = c.collections["GP_PT_visits"];
@@ -701,8 +725,69 @@ window.FBStatsApp = (function () {
     await refreshTelemetry({ force: true });
   }
 
+  function renderCustomColsDrawer() {
+    const host = document.getElementById("customColsList");
+    const ownersInput = document.getElementById("githubOwnersInput");
+    if (ownersInput) {
+      ownersInput.value = FBStatsDiscovery.getGitHubOwners().join(", ");
+    }
+    if (!host) return;
+    const reg = FBStatsDiscovery.getEffectiveRegistry();
+    const customCols = reg.custom?.collections || [];
+    if (customCols.length === 0) {
+      host.innerHTML = `<span style="font-size:10px;color:var(--text-muted)">No manual collections added (${reg.apps.length} apps, ${reg.collections.length} collections active).</span>`;
+      return;
+    }
+    host.innerHTML = customCols
+      .map(
+        (c) => `
+        <span class="pill" style="gap:4px">
+          <span>${escapeHtml(c.id)}</span>
+          <button type="button" data-del-col="${escapeHtml(c.id)}" style="background:none;border:none;color:var(--accent-rose);cursor:pointer;font-weight:700" title="Remove">×</button>
+        </span>`
+      )
+      .join("");
+  }
+
+  async function runDynamicDiscovery(options = {}) {
+    const force = Boolean(options.force);
+    const projectId = FBStatsConfig.FIREBASE_CONFIG.projectId;
+    const authCfg = FBGcpMonitoring.loadAuthConfig();
+
+    const [localRes, ghRes, fsRes] = await Promise.all([
+      FBStatsDiscovery.discoverLocalWorkspace(projectId),
+      FBStatsDiscovery.discoverGitHubRepos(projectId, { force }),
+      FBStatsDiscovery.discoverFirestoreCollections(projectId, authCfg)
+    ]);
+
+    const reg = FBStatsDiscovery.getEffectiveRegistry();
+    const statusMsg = document.getElementById("discoveryStatusMsg");
+    if (statusMsg) {
+      const notes = [];
+      if (localRes) notes.push(`Local scan: ${localRes.apps.length} apps`);
+      if (ghRes && !ghRes.fromCache) notes.push(`GitHub scan: ${ghRes.appsCount} apps`);
+      else if (ghRes?.fromCache) notes.push("GitHub cache fresh (6h)");
+      if (fsRes) notes.push(`Firestore IDs: ${fsRes.ids.length}`);
+      statusMsg.textContent = `Registry: ${reg.apps.length} apps / ${reg.collections.length} collections` + (notes.length ? ` (${notes.join(" · ")})` : "");
+    }
+
+    if ((ghRes && !ghRes.fromCache && ghRes.colsCount > 0) || localRes || fsRes) {
+      await FBStatsTelemetry.logLedgerEvent({
+        source: "DISCOVERY",
+        endpoint: `${reg.apps.length} apps · ${reg.collections.length} cols`,
+        reads: 0,
+        bytes: 0,
+        cached: Boolean(ghRes?.fromCache && !localRes && !fsRes),
+        status: "SYNCED",
+        note: "0 Firestore reads"
+      });
+    }
+    renderCustomColsDrawer();
+    return reg;
+  }
+
   /**
-   * Master telemetry refresh: runs GCP Monitoring (if configured) and/or ultra-lean Firestore Audit.
+   * Master telemetry refresh: runs Discovery, GCP Monitoring (if configured), and ultra-lean Firestore Audit.
    */
   async function refreshTelemetry(options = {}) {
     const force = Boolean(options.force);
@@ -728,6 +813,9 @@ window.FBStatsApp = (function () {
         return;
       }
     }
+
+    // 0. Run 0-Firestore-cost Ecosystem Discovery (Local Workspace + GitHub + Firestore :listCollectionIds)
+    const reg = await runDynamicDiscovery({ force: Boolean(options.forceDiscovery) });
 
     // 1. Try GCP Cloud Monitoring (0 Firestore reads!)
     const authCfg = FBGcpMonitoring.loadAuthConfig();
@@ -761,11 +849,12 @@ window.FBStatsApp = (function () {
       state.gcpData = null;
     }
 
-    // 2. Ultra-lean Firestore COUNT(*) Audit (TTL-cached for 15m unless forced)
+    // 2. Ultra-lean Firestore COUNT(*) Audit (TTL-cached for 15m unless forced or new collections discovered)
     try {
       state.auditData = await FBFirestoreAudit.runAudit(FBStatsConfig.FIREBASE_CONFIG, w, {
         force,
-        deepStorageScan
+        deepStorageScan,
+        collections: reg.collections
       });
     } catch (err) {
       await FBStatsTelemetry.logLedgerEvent({
@@ -884,6 +973,7 @@ window.FBStatsApp = (function () {
     // Config Drawer Controls
     const backdrop = document.getElementById("configDrawerBackdrop");
     const openDrawer = () => {
+      renderCustomColsDrawer();
       backdrop?.classList.add("open");
       backdrop?.setAttribute("aria-hidden", "false");
     };
@@ -948,6 +1038,34 @@ window.FBStatsApp = (function () {
       navigator.clipboard?.writeText(txt).catch(() => {});
     });
 
+    document.getElementById("btnScanRepos")?.addEventListener("click", async () => {
+      const ownersRaw = document.getElementById("githubOwnersInput")?.value || "";
+      FBStatsDiscovery.setGitHubOwners(ownersRaw.split(","));
+      const statusMsg = document.getElementById("discoveryStatusMsg");
+      if (statusMsg) statusMsg.textContent = "Scanning workspace & GitHub repositories...";
+      await refreshTelemetry({ force: false, forceDiscovery: true });
+    });
+
+    document.getElementById("btnAddCustomCol")?.addEventListener("click", async () => {
+      const colId = document.getElementById("customColInput")?.value?.trim();
+      const appName = document.getElementById("customAppInput")?.value?.trim();
+      const listenerHeavy = Boolean(document.getElementById("customListenerCheck")?.checked);
+      if (!colId) return;
+      FBStatsDiscovery.addCustomEntry({ appName, collectionId: colId, listenerHeavy });
+      document.getElementById("customColInput").value = "";
+      document.getElementById("customAppInput").value = "";
+      renderCustomColsDrawer();
+      await refreshTelemetry({ force: false });
+    });
+
+    document.getElementById("customColsList")?.addEventListener("click", async (e) => {
+      const btn = e.target.closest("[data-del-col]");
+      if (!btn) return;
+      FBStatsDiscovery.removeCustomCollection(btn.dataset.delCol);
+      renderCustomColsDrawer();
+      renderAll();
+    });
+
     document.getElementById("btnResetSelfMeter")?.addEventListener("click", () => {
       const fresh = FBStatsTelemetry.saveSelfBudget({
         dateKey: FBStatsTelemetry.getTodayLocalKey(),
@@ -997,10 +1115,12 @@ window.FBStatsApp = (function () {
     clockTimer = setInterval(tickClock, 1000);
 
     // 1. Instant <50ms IndexedDB Cache Hydration
+    await FBStatsDiscovery.loadDiscoveryCache();
     state.auditData = await FBStatsTelemetry.loadCachedAudit();
     state.historyList = await FBStatsTelemetry.loadDailyHistory();
     state.ledger = await FBStatsTelemetry.loadLedger();
     state.bridgeData = FBStatsTelemetry.readCrossAppBridgeBuffer(state.windowInfo);
+    renderCustomColsDrawer();
     renderAll();
 
     // 2. Polite background TTL-guarded sync (0 reads if cache < 15m old)
