@@ -94,6 +94,15 @@ window.FBStatsConfig = {
       syncPattern: "Single-Collection Targeted Docs (<= 4 reads/open)",
       estimatedColdOpensPerDay: 8,
       notes: "GP_TDR_roster single-collection architecture with in-memory & LS cache"
+    },
+    {
+      id: "spiti-trip-plan",
+      name: "Spiti Trip Ledger",
+      shortName: "Spiti Trip",
+      color: "#38bdf8",
+      syncPattern: "onSnapshot persistentLocalCache (GP_SPT_expenses)",
+      estimatedColdOpensPerDay: 6,
+      notes: "Local-first React/Vite PWA syncing GP_SPT_expenses across trip members"
     }
   ],
 
@@ -221,6 +230,14 @@ window.FBStatsConfig = {
       dateField: "updatedAt",
       dateType: "iso",
       listenerHeavy: false
+    },
+    {
+      id: "GP_SPT_expenses",
+      appId: "spiti-trip-plan",
+      label: "Spiti Trip Expenses & Pool",
+      dateField: "updatedAt",
+      dateType: "iso",
+      listenerHeavy: true
     }
   ],
 
@@ -232,6 +249,7 @@ window.FBStatsConfig = {
     GCP_AUTH: "fbstats_gcp_auth_cfg",
     CUSTOM_REGISTRY: "fbstats_custom_registry_v1",
     GITHUB_OWNERS: "fbstats_github_owners_v1",
+    WORKLOAD_SETTINGS: "fbstats_workload_model_v1",
     BRIDGE_BUFFER: "gp_firebase_meter_24h_v1",
     SELF_BUDGET_PREFIX: "fbstats_self_budget_"
   },

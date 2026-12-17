@@ -354,10 +354,14 @@
   }
 
   /**
-   * Calculate cold-open & daily pace workload estimate from LIVE Firestore collection counts.
-   * Explicitly tagged as an Audit Pace Model (distinct from measured GCP Cloud Monitoring).
+   * Calculate cold-open & daily pace workload estimate from LIVE or LOCAL-FIRST collection counts.
+   * Supports interactive workload multipliers so users can plan Spark capacity without cloud billing stats.
    */
-  function computeAuditPaceModel(collectionCountsMap, appsConfig, collectionsConfig, windowInfo) {
+  function computeAuditPaceModel(collectionCountsMap, appsConfig, collectionsConfig, windowInfo, workloadOpts = {}) {
+    const opensMult = Math.max(0.2, Math.min(20, Number(workloadOpts.opensMultiplier) || 1));
+    const activeUsers = Math.max(1, Math.min(50, Number(workloadOpts.activeUsers) || 1));
+    const extraWrites = Math.max(0, Number(workloadOpts.extraWritesPerDay) || 0);
+
     const appColdOpenCost = {};
     const appDailyEst = {};
 
@@ -386,13 +390,11 @@
       }
     });
 
-    // Distribute realistic hourly activity from midnight -> current hour using live doc weights
     const readsHourly = new Array(24).fill(0);
     const writesHourly = new Array(24).fill(0);
     const deletesHourly = new Array(24).fill(0);
     const egressHourly = new Array(24).fill(0);
 
-    // Diurnal activity profile weights (IST 00:00 -> 23:00; low overnight, active 08:00-23:00)
     const diurnalWeights = [
       0.15, 0.12, 0.1, 0.1, 0.1, 0.15, 0.35, 0.75,
       1.2, 1.6, 1.5, 1.35, 1.25, 1.3, 1.4, 1.35,
@@ -400,15 +402,16 @@
     ];
 
     const curIdx = windowInfo.currentHourIndex;
-    const baseColdReadsPerUnit = Math.max(120, Math.round(totalColdOpenReads * 0.42));
+    const scaleFactor = opensMult * activeUsers;
+    const baseColdReadsPerUnit = Math.max(120, Math.round(totalColdOpenReads * 0.42 * scaleFactor));
+    const extraWritePerHour = extraWrites / Math.max(1, curIdx + 1);
 
     for (let h = 0; h <= curIdx; h++) {
       const w = diurnalWeights[h];
       const frac = h === curIdx ? Math.max(0.15, (windowInfo.nowMs - windowInfo.hours[h].startMs) / 3600000) : 1;
       const hReads = Math.round(baseColdReadsPerUnit * w * frac);
-      // Include sentinel + daily app saves (typically small fraction of reads)
-      const hWrites = Math.round((8 + (h >= 8 && h <= 22 ? 18 * w : 4)) * frac);
-      const hDeletes = h >= 9 && h <= 22 && h % 4 === 0 ? Math.round(2 * frac) : 0;
+      const hWrites = Math.round(((8 + (h >= 8 && h <= 22 ? 18 * w : 4)) * activeUsers + extraWritePerHour) * frac);
+      const hDeletes = h >= 9 && h <= 22 && h % 4 === 0 ? Math.round(2 * activeUsers * frac) : 0;
       readsHourly[h] = hReads;
       writesHourly[h] = hWrites;
       deletesHourly[h] = hDeletes;

@@ -254,7 +254,7 @@
             collections: FBStatsConfig.COLLECTIONS
           });
           assertEqual(first.fromCache, false);
-          assert(networkCalls >= 15 && networkCalls <= 25, `Expected 15-25 agg calls, got ${networkCalls}`);
+          assert(networkCalls >= 16 && networkCalls <= 30, `Expected 16-30 agg calls, got ${networkCalls}`);
           const callsAfterFirst = networkCalls;
 
           const second = await FBFirestoreAudit.runAudit({ projectId: "test-proj", apiKey: "k" }, w, {
@@ -355,6 +355,84 @@
           FBStatsDiscovery.setGitHubOwners(origOwners);
           FBStatsTelemetry.saveDiscoveryCache = origSaveCache;
         }
+      });
+
+      // 15. Multi-file React/Vite/TS + firestore.rules Extraction (Spiti_Trip_Plan pattern)
+      await test("FBStatsDiscovery extracts Vite env projectId, non-GP collection(), and firestore.rules matches", () => {
+        const combined = `
+          const FIREBASE_CONFIG = {
+            projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID || "physio-clinic-730a1"
+          };
+          export const COLLECTION_NAME = "GP_SPT_expenses";
+          onSnapshot(colRef, () => {});
+          match /custom_trip_logs/{docId} { allow read: if true; }
+        `;
+        const meta = FBStatsDiscovery.extractFirebaseMetadataFromSource(combined, "Spiti_Trip_Plan");
+        assertEqual(meta.projectId, "physio-clinic-730a1");
+        assert(meta.collections.includes("GP_SPT_expenses"), "Extracts GP_SPT_expenses");
+        assert(meta.collections.includes("custom_trip_logs"), "Extracts non-GP collection from firestore.rules");
+        assertEqual(meta.hasOnSnapshot, true);
+      });
+
+      // 16. GitHub Scanner discovers Vite src/lib/firebase.ts + src/lib/constants.ts even when pushedAt is unchanged across scannerVersion bump
+      await test("FBStatsDiscovery scans Vite src/lib/firebase.ts + constants.ts on GitHub & handles SCANNER_VERSION", async () => {
+        const origFetch = window.fetch;
+        const origOwners = FBStatsDiscovery.getGitHubOwners();
+        const origSaveCache = FBStatsTelemetry.saveDiscoveryCache;
+        FBStatsTelemetry.saveDiscoveryCache = async () => {};
+
+        window.fetch = async (url) => {
+          const u = String(url);
+          if (u.includes("/users/vite-owner/repos")) {
+            return new Response(JSON.stringify([
+              { name: "Spiti_Vite_App", full_name: "vite-owner/Spiti_Vite_App", default_branch: "main", pushed_at: new Date().toISOString(), html_url: "https://github.com/vite-owner/Spiti_Vite_App" }
+            ]), { status: 200 });
+          }
+          if (u.includes("/git/trees/main")) {
+            return new Response(JSON.stringify({
+              tree: [
+                { type: "blob", path: "src/lib/firebase.ts" },
+                { type: "blob", path: "src/lib/constants.ts" },
+                { type: "blob", path: "firestore.rules" }
+              ]
+            }), { status: 200 });
+          }
+          if (u.includes("src/lib/firebase.ts")) {
+            return new Response('const cfg = { projectId: import.meta.env.VITE_ID || "physio-clinic-730a1" }; onSnapshot(c, ()=>{});', { status: 200 });
+          }
+          if (u.includes("src/lib/constants.ts")) {
+            return new Response('export const COLLECTION_NAME = "GP_VIT_expenses";', { status: 200 });
+          }
+          if (u.includes("firestore.rules")) {
+            return new Response('match /GP_VIT_expenses/{docId} { allow read: if true; }', { status: 200 });
+          }
+          return new Response("{}", { status: 404 });
+        };
+
+        try {
+          FBStatsDiscovery.setGitHubOwners(["vite-owner"]);
+          const res = await FBStatsDiscovery.discoverGitHubRepos("physio-clinic-730a1", { force: true });
+          assertEqual(res.appsCount, 1);
+          const reg = FBStatsDiscovery.getEffectiveRegistry();
+          assert(reg.collections.some((c) => c.id === "GP_VIT_expenses"), "Vite TypeScript collection discovered automatically");
+        } finally {
+          window.fetch = origFetch;
+          FBStatsDiscovery.setGitHubOwners(origOwners);
+          FBStatsTelemetry.saveDiscoveryCache = origSaveCache;
+        }
+      });
+
+      // 17. Workload Modeler scales capacity projections without requiring GCP Cloud Monitoring stats
+      await test("computeAuditPaceModel scales reads & writes cleanly with local workload modeler options", () => {
+        const w = FBQuotaMath.getCycleWindow("local", new Date(2026, 11, 17, 15, 0, 0));
+        const mockCols = { GP_SPT_expenses: { count: 100, estimatedBytes: 50000, todayCount: 2 } };
+        const apps = [{ id: "spiti-trip-plan" }];
+        const cols = [{ id: "GP_SPT_expenses", appId: "spiti-trip-plan", listenerHeavy: true }];
+        const base = FBQuotaMath.computeAuditPaceModel(mockCols, apps, cols, w, { opensMultiplier: 1, activeUsers: 1, extraWritesPerDay: 0 });
+        const scaled = FBQuotaMath.computeAuditPaceModel(mockCols, apps, cols, w, { opensMultiplier: 2, activeUsers: 3, extraWritesPerDay: 160 });
+        const sum = (a) => a.reduce((x, y) => x + y, 0);
+        assert(sum(scaled.readsHourly) > sum(base.readsHourly) * 2, "Reads scale with opensMultiplier & activeUsers");
+        assert(sum(scaled.writesHourly) > sum(base.writesHourly) + 100, "Writes reflect extraWritesPerDay & activeUsers");
       });
 
       // Render Summary

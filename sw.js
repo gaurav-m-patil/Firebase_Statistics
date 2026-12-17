@@ -1,8 +1,9 @@
-const CACHE_NAME = "fb-stats-shell-v4";
+const CACHE_NAME = "fb-stats-shell-v5";
 const SHELL_ASSETS = [
   "./",
   "./index.html",
   "./css/app.css",
+  "./data/ecosystem-seed.json",
   "./js/config.js",
   "./js/quota-math.js",
   "./js/telemetry-store.js",

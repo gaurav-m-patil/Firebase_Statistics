@@ -113,3 +113,27 @@ Act as a dedicated Full-Time QA & Test Automation Engineer:
    - Verify live `runAggregationQuery` against `physio-clinic-730a1` returns accurate document counts for all 14 collections within `< 20` reads total, and verify Self-Meter records exact read counts (`0` writes, `0` deletes).
 3. **Browser UI/UX & Single-Screen Layout Audit:**
    - Render in headless/webview browser at desktop (`1440×900` and `1280×720`) and mobile (`390×844`): confirm zero horizontal overflow, zero vertical page overflow on desktop (`scrollHeight <= clientHeight + 2`), readable typography, interactive hover tooltips, tab switches, drawer open/close, simulation mode, theme switch, and zero console/runtime errors.
+
+---
+
+## 6. v2 Addendum: Local-First Resilience, Universal Dynamic Discovery & Proceeding Without Actual GCP Stats
+
+### Why Static / Narrow Discovery Fails
+Real developer workspaces mix Vanilla JS (`js/config.js`), React + Vite + TypeScript (`src/lib/firebase.ts` + `src/lib/constants.ts` such as `Spiti_Trip_Plan` / `GP_SPT_expenses`), Python scripts, and `firestore.rules` files (`match /<collection>/{docId}`). Any scanner restricted to `js/config.js` or `GP_*`-only filenames misses new projects, and stale Service Worker / `repoCache` entries mask newly added apps.
+
+### Mandatory v2 Local-First & Dynamic Discovery Requirements
+1. **Strict Local-First Boot & Offline Guarantee:**
+   - Hydrate immediately (`<50ms`) from **IndexedDB (`FirebaseStatsCommandDB`) -> `localStorage` -> bundled local seed (`data/ecosystem-seed.json`) -> built-in config**, rendering a complete, interactive cockpit with **zero network dependency**.
+   - Never hang on loading spinners or show blank zeroes when offline, when Firestore rules reject (`403`), or when GCP Cloud Monitoring credentials are not configured.
+   - Use **Network-First with Offline Cache Fallback (`sw.js`)** for static app shell assets so updates apply immediately online while remaining 100% functional offline.
+2. **Universal Zero-Firestore-Cost Project & Collection Discovery (`4` Channels):**
+   - **Channel A — Local Workspace API (`/api/discover-ecosystem` in `serve.ps1`):** Recursively scans sibling folders across `*.js, *.ts, *.jsx, *.tsx, *.py, *.html, *.rules` (excluding `.git`, `node_modules`, `dist`, `vendor`), combining all files per project to pair `projectId` with `GP_*` names, `COLLECTION_NAME`, `collection(db, "...")`, and `firestore.rules` `match /.../` rules.
+   - **Channel B — Browser File System Access API (`showDirectoryPicker()`):** Lets hosted (`github.io` / `vercel.app`) or offline sessions pick the parent workspace directory directly in-browser with zero backend.
+   - **Channel C — Scanner-Versioned GitHub Repo Scanner (`api.github.com` + `raw.githubusercontent.com`):** Matches `firebase`, `constants`, `config`, `db`, `firestore.rules`, and `src/**` files across configured GitHub owners (`gaurav-m-patil`, `gauravpatil1506`), busting old `repoCache` entries automatically whenever `SCANNER_VERSION` increments.
+   - **Channel D — Official Firestore `:listCollectionIds` & Custom Registry:** Discovers server root collections via OAuth2 (`0` document reads) plus 1-click manual `+ Add Collection` persisted locally in `localStorage`/IndexedDB.
+3. **Proceeding Without Actual Cloud Billing Stats (Local-First Capacity & Pace Modeling):**
+   - When Google Cloud Monitoring is not connected, clearly separate measured telemetry (`LIVE DOC COUNTS` + `SELF-METER` + `CROSS-APP BRIDGE`) from modeled consumption (`LOCAL PACE & CAPACITY MODEL`).
+   - Provide **Interactive Local Workload Modeler controls** (e.g., `Opens / App / Day` multiplier and `Writes / Day` estimator) persisted locally so the user can stress-test Spark Free-Tier runway (`50K reads`, `20K writes`, `1 GiB storage`) immediately using real project schemas and live/cached doc counts—even without live GCP billing metrics.
+4. **Incremental Audit Efficiency:**
+   - When a new collection is discovered while the 15-minute TTL cache is warm, query **only the newly discovered collection(s)** (`1–2` reads) and merge into IndexedDB cache rather than re-auditing every existing collection.
+

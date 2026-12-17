@@ -21,8 +21,52 @@ window.FBStatsApp = (function () {
     bridgeData: null,
     historyList: [],
     ledger: [],
+    workload: loadWorkloadSettings(),
     computed: null
   };
+
+  function loadWorkloadSettings() {
+    const def = { opensMultiplier: 1, activeUsers: 1, extraWritesPerDay: 0 };
+    try {
+      const raw = localStorage.getItem(FBStatsConfig.STORAGE_KEYS.WORKLOAD_SETTINGS);
+      return raw ? { ...def, ...JSON.parse(raw) } : def;
+    } catch (e) {
+      return def;
+    }
+  }
+
+  function saveWorkloadSettings(w) {
+    state.workload = {
+      opensMultiplier: Number(w.opensMultiplier) || 1,
+      activeUsers: Math.max(1, parseInt(w.activeUsers, 10) || 1),
+      extraWritesPerDay: Math.max(0, parseInt(w.extraWritesPerDay, 10) || 0)
+    };
+    try {
+      localStorage.setItem(FBStatsConfig.STORAGE_KEYS.WORKLOAD_SETTINGS, JSON.stringify(state.workload));
+    } catch (e) {}
+    return state.workload;
+  }
+
+  async function loadLocalSeedFallback() {
+    try {
+      const resp = await fetch("./data/ecosystem-seed.json", { cache: "no-store" });
+      if (!resp.ok) return null;
+      const seed = await resp.json();
+      return {
+        projectId: seed.projectId || FBStatsConfig.FIREBASE_CONFIG.projectId,
+        auditedAt: 0, // Still allows background live audit when online
+        collections: seed.collections || {},
+        fromSeed: true
+      };
+    } catch (e) {
+      return {
+        projectId: FBStatsConfig.FIREBASE_CONFIG.projectId,
+        auditedAt: 0,
+        collections: {},
+        fromSeed: true
+      };
+    }
+  }
 
   let clockTimer = null;
   let pollTimer = null;
@@ -142,14 +186,21 @@ window.FBStatsApp = (function () {
       colMap,
       reg.apps,
       reg.collections,
-      windowInfo
+      windowInfo,
+      state.workload
     );
 
     const bridge = state.bridgeData || FBStatsTelemetry.readCrossAppBridgeBuffer(windowInfo);
     const gcp = state.gcpData;
 
+    const isSeedOrOffline = Boolean(state.auditData?.fromSeed) || !navigator.onLine;
+    const mult = state.workload?.opensMultiplier || 1;
+    const users = state.workload?.activeUsers || 1;
+    const modelSuffix = mult !== 1 || users !== 1 || (state.workload?.extraWritesPerDay || 0) > 0
+      ? ` (${mult}x · ${users}U)`
+      : "";
     let modeTag = "AUDIT_MODEL";
-    let label = "LIVE AUDIT + PACE MODEL";
+    let label = (isSeedOrOffline ? "LOCAL-FIRST PACE MODEL" : "LIVE AUDIT + PACE MODEL") + modelSuffix;
     let readsHourly = pace.readsHourly;
     let writesHourly = pace.writesHourly;
     let deletesHourly = pace.deletesHourly;
@@ -725,12 +776,26 @@ window.FBStatsApp = (function () {
     await refreshTelemetry({ force: true });
   }
 
+  function syncWorkloadDrawerInputs() {
+    const opensIn = document.getElementById("modelOpensInput");
+    const opensLbl = document.getElementById("modelOpensVal");
+    const usersIn = document.getElementById("modelUsersInput");
+    const usersLbl = document.getElementById("modelUsersVal");
+    const writesIn = document.getElementById("modelWritesInput");
+    if (opensIn) opensIn.value = String(state.workload.opensMultiplier);
+    if (opensLbl) opensLbl.textContent = Number(state.workload.opensMultiplier).toFixed(1);
+    if (usersIn) usersIn.value = String(state.workload.activeUsers);
+    if (usersLbl) usersLbl.textContent = String(state.workload.activeUsers);
+    if (writesIn) writesIn.value = String(state.workload.extraWritesPerDay);
+  }
+
   function renderCustomColsDrawer() {
     const host = document.getElementById("customColsList");
     const ownersInput = document.getElementById("githubOwnersInput");
     if (ownersInput) {
       ownersInput.value = FBStatsDiscovery.getGitHubOwners().join(", ");
     }
+    syncWorkloadDrawerInputs();
     if (!host) return;
     const reg = FBStatsDiscovery.getEffectiveRegistry();
     const customCols = reg.custom?.collections || [];
@@ -1046,6 +1111,37 @@ window.FBStatsApp = (function () {
       await refreshTelemetry({ force: false, forceDiscovery: true });
     });
 
+    document.getElementById("btnPickFolder")?.addEventListener("click", async () => {
+      const statusMsg = document.getElementById("discoveryStatusMsg");
+      try {
+        if (statusMsg) statusMsg.textContent = "Select your workspace folder (e.g. C:\\Git\\gaurav-m-patil)...";
+        const res = await FBStatsDiscovery.pickLocalWorkspaceFolder(FBStatsConfig.FIREBASE_CONFIG.projectId);
+        if (statusMsg) statusMsg.textContent = `Scanned local folder: ${res.apps.length} apps, ${res.collections.length} collections.`;
+        renderCustomColsDrawer();
+        renderAll();
+        await refreshTelemetry({ force: false });
+      } catch (err) {
+        if (statusMsg) statusMsg.textContent = `Folder scan notice: ${err.message}`;
+      }
+    });
+
+    const handleWorkloadChange = () => {
+      const opensMultiplier = parseFloat(document.getElementById("modelOpensInput")?.value || "1") || 1;
+      const activeUsers = parseInt(document.getElementById("modelUsersInput")?.value || "1", 10) || 1;
+      const extraWritesPerDay = parseInt(document.getElementById("modelWritesInput")?.value || "0", 10) || 0;
+      saveWorkloadSettings({ opensMultiplier, activeUsers, extraWritesPerDay });
+      syncWorkloadDrawerInputs();
+      renderAll();
+    };
+    document.getElementById("modelOpensInput")?.addEventListener("input", handleWorkloadChange);
+    document.getElementById("modelUsersInput")?.addEventListener("input", handleWorkloadChange);
+    document.getElementById("modelWritesInput")?.addEventListener("input", handleWorkloadChange);
+    document.getElementById("btnResetWorkload")?.addEventListener("click", () => {
+      saveWorkloadSettings({ opensMultiplier: 1, activeUsers: 1, extraWritesPerDay: 0 });
+      syncWorkloadDrawerInputs();
+      renderAll();
+    });
+
     document.getElementById("btnAddCustomCol")?.addEventListener("click", async () => {
       const colId = document.getElementById("customColInput")?.value?.trim();
       const appName = document.getElementById("customAppInput")?.value?.trim();
@@ -1114,17 +1210,31 @@ window.FBStatsApp = (function () {
     tickClock();
     clockTimer = setInterval(tickClock, 1000);
 
-    // 1. Instant <50ms IndexedDB Cache Hydration
+    // 1. Strict Local-First Hydration (<50ms boot from IDB -> bundled ecosystem-seed.json)
     await FBStatsDiscovery.loadDiscoveryCache();
     state.auditData = await FBStatsTelemetry.loadCachedAudit();
+    if (!state.auditData || !state.auditData.collections || Object.keys(state.auditData.collections).length === 0) {
+      state.auditData = await loadLocalSeedFallback();
+      await FBStatsTelemetry.logLedgerEvent({
+        source: "LOCAL_SEED",
+        endpoint: "data/ecosystem-seed.json",
+        reads: 0,
+        bytes: 0,
+        cached: true,
+        status: "LOCAL-FIRST",
+        note: "Instant offline/local bootstrap (0 Firestore reads)"
+      });
+    }
     state.historyList = await FBStatsTelemetry.loadDailyHistory();
     state.ledger = await FBStatsTelemetry.loadLedger();
     state.bridgeData = FBStatsTelemetry.readCrossAppBridgeBuffer(state.windowInfo);
     renderCustomColsDrawer();
     renderAll();
 
-    // 2. Polite background TTL-guarded sync (0 reads if cache < 15m old)
-    await refreshTelemetry({ force: false });
+    // 2. Background Discovery + TTL-guarded sync (falls back cleanly to Local-First state if offline)
+    if (navigator.onLine) {
+      await refreshTelemetry({ force: false });
+    }
     scheduleVisibilityAwarePolling();
 
     // 3. Register SW safely

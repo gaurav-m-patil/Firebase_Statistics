@@ -201,9 +201,10 @@
           Automatically scans your local workspace (when served via <code>serve.ps1</code>), GitHub public repos (6h cache), and Firestore <code>:listCollectionIds</code> (when GCP Auth is active) to pick up new apps &amp; <code>GP_*</code> collections automatically.
         </p>
         <label class="field-label" for="githubOwnersInput" style="font-size:10px;color:var(--text-muted)">GitHub Usernames (comma-separated)</label>
-        <div style="display:flex;gap:6px">
-          <input id="githubOwnersInput" class="input-ctrl" type="text" value="gaurav-m-patil, gauravpatil1506">
+        <div style="display:flex;gap:6px;flex-wrap:wrap">
+          <input id="githubOwnersInput" class="input-ctrl" style="flex:1;min-width:140px" type="text" value="gaurav-m-patil, gauravpatil1506">
           <button class="btn btn-primary btn-sm" id="btnScanRepos">Scan Now</button>
+          <button class="btn btn-sm" id="btnPickFolder" title="Pick C:\Git\gaurav-m-patil directly in-browser (works even on GitHub Pages)">Pick Folder</button>
         </div>
         <div id="discoveryStatusMsg" style="font-size:10.5px;color:var(--text-muted)"></div>
 
@@ -224,7 +225,31 @@
       <hr style="border:none;border-top:1px solid var(--border)">
 
       <div class="field-group">
-        <label class="field-label">3. Zero-Cost Cross-App Telemetry Bridge (Optional)</label>
+        <label class="field-label">3. Proceeding Without Cloud Stats — Local Capacity Modeler</label>
+        <p style="font-size:11px;color:var(--text-secondary);line-height:1.4">
+          Even offline or without GCP Monitoring credentials, test your Spark Free-Tier headroom locally by adjusting daily app usage &amp; concurrent users:
+        </p>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">
+          <div>
+            <label class="field-label" for="modelOpensInput" style="font-size:10px;color:var(--text-muted)">Daily Opens Multiplier (<span id="modelOpensVal">1.0</span>x)</label>
+            <input id="modelOpensInput" type="range" min="0.5" max="10" step="0.5" value="1" style="width:100%">
+          </div>
+          <div>
+            <label class="field-label" for="modelUsersInput" style="font-size:10px;color:var(--text-muted)">Active Concurrent Users (<span id="modelUsersVal">1</span>)</label>
+            <input id="modelUsersInput" type="range" min="1" max="15" step="1" value="1" style="width:100%">
+          </div>
+        </div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <label class="field-label" for="modelWritesInput" style="font-size:10px;color:var(--text-muted)">Extra Planned Writes / Day</label>
+          <input id="modelWritesInput" class="input-ctrl" type="number" min="0" max="20000" step="50" value="0" style="width:100px;padding:4px 8px">
+          <button class="btn btn-sm" id="btnResetWorkload">Reset 1x</button>
+        </div>
+      </div>
+
+      <hr style="border:none;border-top:1px solid var(--border)">
+
+      <div class="field-group">
+        <label class="field-label">4. Zero-Cost Cross-App Telemetry Bridge (Optional)</label>
         <p style="font-size:11px;color:var(--text-secondary);line-height:1.4">
           Include this 3KB drop-in script in your sibling apps to broadcast real-time ops via <code>BroadcastChannel</code> with <strong>0 Firestore cost</strong>:
         </p>
@@ -236,7 +261,7 @@
       <hr style="border:none;border-top:1px solid var(--border)">
 
       <div class="field-group">
-        <label class="field-label">4. Maintenance &amp; Self-Budget Controls</label>
+        <label class="field-label">5. Maintenance &amp; Self-Budget Controls</label>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn btn-sm" id="btnResetSelfMeter">Reset Today's Self-Counter</button>
           <a class="btn btn-sm" href="tests/test_runner.html" target="_blank" style="text-decoration:none">Open Automated Test Suite ↗</a>

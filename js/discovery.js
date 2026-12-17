@@ -1,15 +1,17 @@
 /**
- * Dynamic Ecosystem & Collection Discovery Engine
- * Automatically discovers new projects & GP_* Firestore collections across:
+ * Dynamic Ecosystem & Collection Discovery Engine (v2 — Universal + Local-First)
+ * Automatically discovers new Vanilla JS, React/Vite/TS, Python, and firestore.rules projects across:
  * 1. Built-in Baseline Registry
- * 2. Local Workspace Scanner (when served via serve.ps1 on localhost)
- * 3. GitHub Public Repos Scanner (works on GitHub Pages, Vercel, and localhost; 6h IDB cache)
- * 4. Official Firestore :listCollectionIds (when GCP Auth is active; 0 doc reads)
- * 5. User Custom Registry (stored locally in browser)
+ * 2. Local Workspace API (/api/discover-ecosystem via serve.ps1)
+ * 3. Browser File System Access API (showDirectoryPicker — works on hosted GitHub Pages too)
+ * 4. Scanner-Versioned GitHub Public Repos Scanner (6h IDB cache, zero 404s)
+ * 5. Official Firestore :listCollectionIds (when GCP Auth is active; 0 doc reads)
+ * 6. User Custom Registry (stored locally in browser)
  */
 window.FBStatsDiscovery = (function () {
   "use strict";
 
+  const SCANNER_VERSION = 2;
   const GITHUB_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
   const AUTO_COLOR_PALETTE = [
     "#ec4899", "#8b5cf6", "#14b8a6", "#f97316", "#38bdf8", "#84cc16", "#eab308", "#a855f7"
@@ -20,15 +22,18 @@ window.FBStatsDiscovery = (function () {
     GP_OFC: "office-time-tracker",
     GP_DTJ: "delta-trading-journal",
     GP_FCC: "finance-tracker",
-    GP_TDR: "duty-roster-traffic"
+    GP_TDR: "duty-roster-traffic",
+    GP_SPT: "spiti-trip-plan"
   };
 
   let discoveredState = {
+    scannerVersion: SCANNER_VERSION,
     apps: [],       // { id, name, shortName, color, syncPattern, source, repoUrl }
     collections: [],// { id, appId, label, dateField, dateType, listenerHeavy, source }
-    repoCache: {},  // { [fullName]: { pushedAt, projectId, collections, hasOnSnapshot, appName } }
+    repoCache: {},  // { [fullName]: { scannerVersion, pushedAt, projectId, collections, hasOnSnapshot, appName } }
     lastGitHubScanAt: 0,
     lastLocalScanAt: 0,
+    lastFolderScanAt: 0,
     lastFirestoreListAt: 0
   };
 
@@ -92,23 +97,67 @@ window.FBStatsDiscovery = (function () {
   }
 
   /**
-   * Extract projectId, GP_* collection IDs, app title, and onSnapshot flag from source text.
+   * Extract projectId, collections (GP_*, COLLECTION_NAME, collection(), firestore.rules match),
+   * app name, and onSnapshot flag from combined project source text.
    */
   function extractFirebaseMetadataFromSource(sourceText, fallbackName = "") {
     const text = String(sourceText || "");
-    const projMatch = text.match(/projectId\s*:\s*["']([^"']+)["']/);
+
+    const projMatch =
+      text.match(/projectId\s*:\s*[^"'`\n]*["']([a-z0-9-]+)["']/i) ||
+      text.match(/FIREBASE_PROJECT\s*=\s*["']([a-z0-9-]+)["']/i) ||
+      text.match(/VITE_FIREBASE_PROJECT_ID\s*=\s*["']?([a-z0-9-]+)["']?/i);
     const projectId = projMatch ? projMatch[1] : null;
 
-    const appNameMatch = text.match(/APP_NAME\s*:\s*["']([^"']+)["']/);
+    const appNameMatch =
+      text.match(/APP_NAME\s*:\s*["']([^"']+)["']/) ||
+      text.match(/tripName\s*:\s*["']([^"']+)["']/);
     const appName = appNameMatch ? appNameMatch[1] : titleFromSlug(fallbackName);
 
+    const colSet = new Set();
+
+    // 1. Standardized GP_<PREFIX>_<name> collections
     const gpMatches = text.match(/\bGP_[A-Z0-9]+_[A-Za-z0-9_]+\b/g) || [];
-    const uniqueCols = Array.from(new Set(gpMatches)).filter(
-      (c) => !c.endsWith("_") && c !== "GP_DTJ_signal_registry"
-    );
+    gpMatches.forEach((c) => {
+      if (!c.endsWith("_") && c !== "GP_DTJ_signal_registry") colSet.add(c);
+    });
+
+    // 2. Explicit COLLECTION_NAME / FIRESTORE_COLLECTION constants
+    const constRegex = /(?:COLLECTION_NAME|FIRESTORE_COLLECTION|FIRESTORE_COL_[A-Z0-9_]+)\s*=\s*["']([A-Za-z0-9_-]+)["']/g;
+    let m;
+    while ((m = constRegex.exec(text)) !== null) {
+      if (m[1] && !m[1].startsWith("YOUR_")) colSet.add(m[1]);
+    }
+
+    // 3. firestore.rules root collection match patterns: match /<colName>/{docId}
+    const rulesRegex = /match\s+\/([A-Za-z0-9_-]+)\/\{[^}]+\}/g;
+    while ((m = rulesRegex.exec(text)) !== null) {
+      const col = m[1];
+      if (col && col !== "databases" && col !== "documents") colSet.add(col);
+    }
+
+    // 4. Modular v9+ collection(db, "colName") or compat .collection("colName")
+    const sdkColRegex = /(?:\.collection\(\s*["']([A-Za-z0-9_-]+)["']\s*\)|collection\(\s*[a-zA-Z0-9_.$]+\s*,\s*["']([A-Za-z0-9_-]+)["']\s*\))/g;
+    while ((m = sdkColRegex.exec(text)) !== null) {
+      const col = m[1] || m[2];
+      if (col && col !== "docs" && col !== "test") colSet.add(col);
+    }
 
     const hasOnSnapshot = /\.onSnapshot\s*\(|onSnapshot\s*\(/.test(text);
-    return { projectId, appName, collections: uniqueCols, hasOnSnapshot };
+    return {
+      projectId,
+      appName,
+      collections: Array.from(colSet),
+      hasOnSnapshot
+    };
+  }
+
+  function resolveAppIdForProject(cols, folderSlug) {
+    for (const c of cols || []) {
+      const prefix = parseGpPrefix(c);
+      if (prefix && KNOWN_PREFIX_TO_APP[prefix]) return KNOWN_PREFIX_TO_APP[prefix];
+    }
+    return `auto_${String(folderSlug || "app").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
   }
 
   function addCustomEntry({ appName, collectionId, listenerHeavy = false }) {
@@ -161,6 +210,38 @@ window.FBStatsDiscovery = (function () {
   }
 
   /**
+   * Register normalized project metadata from local workspace, directory picker, or GitHub.
+   */
+  function collectProjectEntries(meta, folderName, sourceTag, repoUrl = null) {
+    const cols = Array.isArray(meta.collections) ? meta.collections : [];
+    if (cols.length === 0) return { app: null, cols: [] };
+
+    const appId = resolveAppIdForProject(cols, folderName);
+    const app = {
+      id: appId,
+      name: meta.appName || titleFromSlug(folderName),
+      shortName: titleFromSlug(folderName).slice(0, 18),
+      color: hashColor(appId),
+      syncPattern: meta.hasOnSnapshot ? `onSnapshot (${sourceTag})` : `Targeted Queries (${sourceTag})`,
+      estimatedColdOpensPerDay: 6,
+      source: sourceTag,
+      repoUrl
+    };
+
+    const colObjs = cols.map((cId) => ({
+      id: cId,
+      appId,
+      label: `${titleFromSlug(folderName)} (${cId})`,
+      dateField: "updatedAt",
+      dateType: "iso",
+      listenerHeavy: Boolean(meta.hasOnSnapshot),
+      source: sourceTag
+    }));
+
+    return { app, cols: colObjs };
+  }
+
+  /**
    * Tier 2: Discover sibling projects locally when served via serve.ps1 on localhost.
    */
   async function discoverLocalWorkspace(projectId) {
@@ -178,37 +259,15 @@ window.FBStatsDiscovery = (function () {
       const localCols = [];
 
       json.projects.forEach((p) => {
-        if (p.projectId && p.projectId !== projectId) return;
-        const cols = Array.isArray(p.collections) ? p.collections : [];
-        if (cols.length === 0) return;
-
-        const firstPrefix = parseGpPrefix(cols[0]);
-        const appId = (firstPrefix && KNOWN_PREFIX_TO_APP[firstPrefix]) || `local_${String(p.folder || "").toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
-
-        localApps.push({
-          id: appId,
-          name: p.appName || titleFromSlug(p.folder),
-          shortName: titleFromSlug(p.folder).slice(0, 18),
-          color: hashColor(appId),
-          syncPattern: p.hasOnSnapshot ? "onSnapshot + Local Sync" : "Targeted Queries / REST",
-          estimatedColdOpensPerDay: 6,
-          source: "Local Workspace"
-        });
-
-        cols.forEach((cId) => {
-          localCols.push({
-            id: cId,
-            appId,
-            label: `${titleFromSlug(p.folder)} (${cId})`,
-            dateField: "updatedAt",
-            dateType: "iso",
-            listenerHeavy: Boolean(p.hasOnSnapshot),
-            source: "Local Workspace"
-          });
-        });
+        const hasGpCol = Array.isArray(p.collections) && p.collections.some((c) => /^GP_/i.test(c));
+        if (p.projectId !== projectId && !hasGpCol) return;
+        const built = collectProjectEntries(p, p.folder, "Local Workspace");
+        if (built.app) localApps.push(built.app);
+        localCols.push(...built.cols);
       });
 
       mergeDiscoveredItems(localApps, localCols, "Local Workspace");
+      await saveDiscoveryCache();
       return { apps: localApps, collections: localCols };
     } catch (e) {
       return null;
@@ -216,13 +275,74 @@ window.FBStatsDiscovery = (function () {
   }
 
   /**
+   * Tier 2B: Browser File System Access API (works even on hosted GitHub Pages!).
+   * User selects their local parent workspace directory (e.g. C:\Git\gaurav-m-patil).
+   */
+  async function pickLocalWorkspaceFolder(projectId) {
+    if (typeof window === "undefined" || typeof window.showDirectoryPicker !== "function") {
+      throw new Error("File System Access API unavailable in this browser.");
+    }
+    const rootHandle = await window.showDirectoryPicker({ mode: "read" });
+    const SKIP_DIRS = new Set([
+      ".git", "node_modules", "vendor", "dist", "build", ".next", "Firebase_Statistics",
+      "jeffallan-claude-skills-repo", "PDF_Editor", "Youtube", "Backup", "Browserception"
+    ]);
+    const FILE_RE = /(?:firebase|constants|config|db|app)\.(js|ts|jsx|tsx|py)$|^firestore\.rules$/i;
+
+    async function readFolderSources(dirHandle, depth = 0) {
+      const texts = [];
+      if (depth > 3) return texts;
+      for await (const [name, handle] of dirHandle.entries()) {
+        if (handle.kind === "directory") {
+          if (!SKIP_DIRS.has(name) && !name.startsWith(".")) {
+            const nested = await readFolderSources(handle, depth + 1);
+            texts.push(...nested);
+          }
+        } else if (handle.kind === "file" && FILE_RE.test(name)) {
+          try {
+            const file = await handle.getFile();
+            if (file.size <= 250000) {
+              texts.push(await file.text());
+            }
+          } catch (e) {}
+        }
+      }
+      return texts;
+    }
+
+    const foundApps = [];
+    const foundCols = [];
+    for await (const [folderName, handle] of rootHandle.entries()) {
+      if (handle.kind !== "directory" || SKIP_DIRS.has(folderName) || folderName.startsWith(".")) continue;
+      const chunks = await readFolderSources(handle, 0);
+      if (chunks.length === 0) continue;
+      const meta = extractFirebaseMetadataFromSource(chunks.join("\n"), folderName);
+      const hasGpCol = meta.collections.some((c) => /^GP_/i.test(c));
+      if (meta.projectId !== projectId && !hasGpCol) continue;
+      const built = collectProjectEntries(meta, folderName, "Local Folder");
+      if (built.app) foundApps.push(built.app);
+      foundCols.push(...built.cols);
+    }
+
+    discoveredState.lastFolderScanAt = Date.now();
+    mergeDiscoveredItems(foundApps, foundCols, "Local Folder");
+    await saveDiscoveryCache();
+    return { apps: foundApps, collections: foundCols };
+  }
+
+  /**
    * Tier 3: Zero-Firestore-cost GitHub Repo Auto-Discovery (works on GitHub Pages + Vercel + localhost).
-   * Uses pushed_at incremental diffing + git tree lookup to avoid 404s and stay well under 60 req/hr.
+   * Uses SCANNER_VERSION + pushed_at incremental diffing + git tree lookup (zero 404s).
    */
   async function discoverGitHubRepos(projectId, options = {}) {
     const force = Boolean(options.force);
     const now = Date.now();
-    if (!force && discoveredState.lastGitHubScanAt && now - discoveredState.lastGitHubScanAt < GITHUB_CACHE_TTL_MS) {
+    if (
+      !force &&
+      discoveredState.scannerVersion === SCANNER_VERSION &&
+      discoveredState.lastGitHubScanAt &&
+      now - discoveredState.lastGitHubScanAt < GITHUB_CACHE_TTL_MS
+    ) {
       return { fromCache: true, appsCount: discoveredState.apps.length };
     }
 
@@ -232,10 +352,12 @@ window.FBStatsDiscovery = (function () {
     const newlyFoundCols = [];
     let apiCalls = 0;
 
+    const GH_FILE_RE = /(^|\/)((?:firebase(?:-config)?|config|constants|db|app)\.(?:js|ts|jsx|tsx)|firestore\.rules)$/i;
+
     for (const owner of owners) {
       try {
         const listResp = await fetch(
-          `https://api.github.com/users/${encodeURIComponent(owner)}/repos?per_page=25&sort=updated`,
+          `https://api.github.com/users/${encodeURIComponent(owner)}/repos?per_page=30&sort=updated`,
           { cache: "no-store" }
         );
         apiCalls += 1;
@@ -258,8 +380,7 @@ window.FBStatsDiscovery = (function () {
           const cached = repoCache[fullName];
 
           let meta = cached;
-          if (!cached || cached.pushedAt !== pushedAt) {
-            // Fetch git tree to inspect exact config/db paths without guessing & 404ing
+          if (!cached || cached.pushedAt !== pushedAt || cached.scannerVersion !== SCANNER_VERSION) {
             const branch = repo.default_branch || "main";
             try {
               const treeResp = await fetch(
@@ -273,14 +394,15 @@ window.FBStatsDiscovery = (function () {
                 .filter(
                   (node) =>
                     node.type === "blob" &&
-                    /(^|\/)(firebase-config|config|db)\.(js|ts)$/i.test(node.path) &&
-                    !node.path.includes("vendor/") &&
-                    !node.path.includes("node_modules/")
+                    GH_FILE_RE.test(node.path) &&
+                    !/^(?:vendor|node_modules|dist|build|\.next|jeffallan-claude-skills-repo)\//i.test(node.path) &&
+                    !/\/(?:vendor|node_modules|dist|build)\//i.test(node.path) &&
+                    !/\.test\./i.test(node.path)
                 )
-                .slice(0, 4);
+                .slice(0, 10);
 
               if (configFiles.length === 0) {
-                repoCache[fullName] = { pushedAt, projectId: null, collections: [], hasOnSnapshot: false };
+                repoCache[fullName] = { scannerVersion: SCANNER_VERSION, pushedAt, projectId: null, collections: [], hasOnSnapshot: false };
                 continue;
               }
 
@@ -298,9 +420,9 @@ window.FBStatsDiscovery = (function () {
                 })
               );
 
-              const combinedText = rawTexts.join("\n");
-              const parsed = extractFirebaseMetadataFromSource(combinedText, repo.name);
+              const parsed = extractFirebaseMetadataFromSource(rawTexts.join("\n"), repo.name);
               meta = {
+                scannerVersion: SCANNER_VERSION,
                 pushedAt,
                 projectId: parsed.projectId,
                 appName: parsed.appName,
@@ -314,38 +436,15 @@ window.FBStatsDiscovery = (function () {
           }
 
           if (meta && meta.projectId === projectId && Array.isArray(meta.collections) && meta.collections.length > 0) {
-            const firstPrefix = parseGpPrefix(meta.collections[0]);
-            const appId =
-              (firstPrefix && KNOWN_PREFIX_TO_APP[firstPrefix]) ||
-              `gh_${String(repo.name).toLowerCase().replace(/[^a-z0-9]+/g, "-")}`;
-
-            newlyFoundApps.push({
-              id: appId,
-              name: meta.appName || titleFromSlug(repo.name),
-              shortName: titleFromSlug(repo.name).slice(0, 18),
-              color: hashColor(appId),
-              syncPattern: meta.hasOnSnapshot ? "onSnapshot (GitHub Sync)" : "Targeted Queries (GitHub Sync)",
-              estimatedColdOpensPerDay: 6,
-              source: "GitHub Sync",
-              repoUrl: repo.html_url
-            });
-
-            meta.collections.forEach((cId) => {
-              newlyFoundCols.push({
-                id: cId,
-                appId,
-                label: `${titleFromSlug(repo.name)} (${cId})`,
-                dateField: "updatedAt",
-                dateType: "iso",
-                listenerHeavy: Boolean(meta.hasOnSnapshot),
-                source: "GitHub Sync"
-              });
-            });
+            const built = collectProjectEntries(meta, repo.name, "GitHub Sync", repo.html_url);
+            if (built.app) newlyFoundApps.push(built.app);
+            newlyFoundCols.push(...built.cols);
           }
         }
       } catch (e) {}
     }
 
+    discoveredState.scannerVersion = SCANNER_VERSION;
     discoveredState.repoCache = repoCache;
     discoveredState.lastGitHubScanAt = now;
     mergeDiscoveredItems(newlyFoundApps, newlyFoundCols, "GitHub Sync");
@@ -411,13 +510,13 @@ window.FBStatsDiscovery = (function () {
     const appMap = new Map();
     discoveredState.apps.forEach((a) => appMap.set(a.id, a));
     (newApps || []).forEach((a) => {
-      if (!appMap.has(a.id)) appMap.set(a.id, { ...a, source: a.source || sourceTag });
+      appMap.set(a.id, { ...a, source: a.source || sourceTag });
     });
 
     const colMap = new Map();
     discoveredState.collections.forEach((c) => colMap.set(c.id, c));
     (newCols || []).forEach((c) => {
-      if (!colMap.has(c.id)) colMap.set(c.id, { ...c, source: c.source || sourceTag });
+      colMap.set(c.id, { ...c, source: c.source || sourceTag });
     });
 
     discoveredState.apps = Array.from(appMap.values());
@@ -435,11 +534,13 @@ window.FBStatsDiscovery = (function () {
       const cached = await FBStatsTelemetry.loadDiscoveryCache();
       if (cached && typeof cached === "object") {
         discoveredState = {
+          scannerVersion: cached.scannerVersion || 1,
           apps: Array.isArray(cached.apps) ? cached.apps : [],
           collections: Array.isArray(cached.collections) ? cached.collections : [],
           repoCache: cached.repoCache || {},
           lastGitHubScanAt: cached.lastGitHubScanAt || 0,
           lastLocalScanAt: cached.lastLocalScanAt || 0,
+          lastFolderScanAt: cached.lastFolderScanAt || 0,
           lastFirestoreListAt: cached.lastFirestoreListAt || 0
         };
       }
@@ -481,11 +582,13 @@ window.FBStatsDiscovery = (function () {
       custom,
       lastGitHubScanAt: discoveredState.lastGitHubScanAt,
       lastLocalScanAt: discoveredState.lastLocalScanAt,
+      lastFolderScanAt: discoveredState.lastFolderScanAt,
       lastFirestoreListAt: discoveredState.lastFirestoreListAt
     };
   }
 
   return {
+    SCANNER_VERSION,
     parseGpPrefix,
     extractFirebaseMetadataFromSource,
     getGitHubOwners,
@@ -493,6 +596,7 @@ window.FBStatsDiscovery = (function () {
     addCustomEntry,
     removeCustomCollection,
     discoverLocalWorkspace,
+    pickLocalWorkspaceFolder,
     discoverGitHubRepos,
     discoverFirestoreCollections,
     loadDiscoveryCache,

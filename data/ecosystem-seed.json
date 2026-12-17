@@ -1,0 +1,23 @@
+{
+  "projectId": "physio-clinic-730a1",
+  "generatedAt": "2026-12-17T05:00:00Z",
+  "note": "Local-first offline seed snapshot for instant <50ms boot without network dependency",
+  "collections": {
+    "GP_PT_visits": { "count": 396, "todayCount": 0, "avgDocBytes": 440, "estimatedBytes": 174240 },
+    "GP_PT_patients": { "count": 68, "todayCount": 0, "avgDocBytes": 280, "estimatedBytes": 19040 },
+    "clinic_meta": { "count": 4, "todayCount": 0, "avgDocBytes": 260, "estimatedBytes": 1040 },
+    "GP_OFC_attendance_v2": { "count": 155, "todayCount": 0, "avgDocBytes": 310, "estimatedBytes": 48050 },
+    "GP_OFC_users": { "count": 1, "todayCount": 0, "avgDocBytes": 240, "estimatedBytes": 240 },
+    "GP_OFC_active_shifts": { "count": 1, "todayCount": 0, "avgDocBytes": 220, "estimatedBytes": 220 },
+    "GP_OFC_monthly_summaries": { "count": 0, "todayCount": 0, "avgDocBytes": 300, "estimatedBytes": 0 },
+    "GP_OFC_attendance_logs": { "count": 0, "todayCount": 0, "avgDocBytes": 300, "estimatedBytes": 0 },
+    "GP_DTJ_trades": { "count": 280, "todayCount": 0, "avgDocBytes": 540, "estimatedBytes": 151200 },
+    "GP_DTJ_daily_metrics": { "count": 150, "todayCount": 0, "avgDocBytes": 340, "estimatedBytes": 51000 },
+    "GP_DTJ_signal_trades": { "count": 36, "todayCount": 0, "avgDocBytes": 620, "estimatedBytes": 22320 },
+    "GP_DTJ_tags": { "count": 0, "todayCount": 0, "avgDocBytes": 200, "estimatedBytes": 0 },
+    "GP_DTJ_settings": { "count": 2, "todayCount": 0, "avgDocBytes": 850, "estimatedBytes": 1700 },
+    "GP_FCC_finance": { "count": 82, "todayCount": 0, "avgDocBytes": 560, "estimatedBytes": 45920 },
+    "GP_TDR_roster": { "count": 4, "todayCount": 0, "avgDocBytes": 18600, "estimatedBytes": 74400 },
+    "GP_SPT_expenses": { "count": 10, "todayCount": 0, "avgDocBytes": 520, "estimatedBytes": 5200 }
+  }
+}
